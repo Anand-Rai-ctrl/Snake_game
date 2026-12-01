@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Serpent AA — TypeScript Snake</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div class="ambient-bg" aria-hidden="true">
+      <div class="orb orb-1"></div>
+      <div class="orb orb-2"></div>
+      <div class="orb orb-3"></div>
+    </div>
+
+    <main class="app-shell">
+      <header class="top-bar glass-panel">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div>
+            <h1>Serpent <span class="accent">AA</span></h1>
+            <p class="subtitle">TypeScript Canvas Arcade</p>
+          </div>
+        </div>
+
+        <div class="hud-stats">
+          <div class="stat-pill">
+            <span class="stat-label">Score</span>
+            <div class="stat-value-row">
+              <strong id="score-value" class="stat-value">0</strong>
+              <span id="score-delta" class="score-delta" aria-live="polite"></span>
+            </div>
+          </div>
+
+          <div class="stat-pill">
+            <span class="stat-label">Best</span>
+            <strong id="best-value" class="stat-value">0</strong>
+          </div>
+
+          <div class="stat-pill">
+            <span class="stat-label">Speed</span>
+            <strong id="speed-value" class="stat-value">1.0×</strong>
+          </div>
+
+          <div class="stat-pill palette-pill" title="Current snake color theme">
+            <span class="stat-label">Color</span>
+            <div class="palette-chip">
+              <span id="palette-dot" class="palette-dot"></span>
+              <span id="palette-name" class="palette-name">Emerald</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section class="controls-bar glass-panel" aria-label="Game settings">
+        <div class="control-group">
+          <span class="control-label">Walls</span>
+          <div class="segmented" role="group" aria-label="Wall behavior">
+            <button
+              type="button"
+              class="seg-btn active"
+              data-wall-mode="classic"
+              aria-pressed="true"
+            >
+              Classic
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-wall-mode="wrap"
+              aria-pressed="false"
+            >
+              Wrap
+            </button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Difficulty</span>
+          <div class="segmented" role="group" aria-label="Difficulty level">
+            <button
+              type="button"
+              class="seg-btn"
+              data-difficulty="relaxed"
+              aria-pressed="false"
+            >
+              Relaxed
+            </button>
+            <button
+              type="button"
+              class="seg-btn active"
+              data-difficulty="normal"
+              aria-pressed="true"
+            >
+              Normal
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-difficulty="fast"
+              aria-pressed="false"
+            >
+              Fast
+            </button>
+          </div>
+        </div>
+
+        <div class="control-actions">
+          <button
+            type="button"
+            id="pause-btn"
+            class="icon-btn"
+            aria-label="Pause or resume game"
+            disabled
+          >
+            Pause
+          </button>
+          <button
+            type="button"
+            id="mute-btn"
+            class="icon-btn"
+            aria-pressed="false"
+            aria-label="Toggle sound effects"
+          >
+            Sound: On
+          </button>
+        </div>
+      </section>
+
+      <section class="arena-layout">
+        <div class="board-column">
+          <div id="board-frame" class="board-card glass-panel">
+            <canvas
+              id="game-canvas"
+              width="520"
+              height="520"
+              aria-label="Snake game board"
+            ></canvas>
+
+            <div id="game-overlay" class="overlay" role="dialog" aria-modal="false">
+              <div class="overlay-card">
+                <span id="overlay-badge" class="overlay-badge">READY</span>
+                <h2 id="overlay-title">Ready to Slither</h2>
+                <p id="overlay-subtitle">
+                  Eat oranges to grow &amp; shift colors. Dodge spicy chillies or breathe fire!
+                </p>
+
+                <div id="overlay-score-summary" class="overlay-summary hidden">
+                  <div class="summary-chip">
+                    <span>Final Score</span>
+                    <strong id="overlay-final-score">0</strong>
+                  </div>
+                  <div id="new-best-badge" class="new-best hidden">New High Score!</div>
+                </div>
+
+                <label class="player-field" for="player-name-input">
+                  <span>Player Name</span>
+                  <input
+                    id="player-name-input"
+                    type="text"
+                    maxlength="18"
+                    placeholder="Player"
+                    autocomplete="nickname"
+                  />
+                </label>
+
+                <div class="overlay-buttons">
+                  <button type="button" id="overlay-primary-btn" class="primary-btn">
+                    Start Game
+                  </button>
+                  <button
+                    type="button"
+                    id="overlay-secondary-btn"
+                    class="secondary-btn hidden"
+                  >
+                    Restart
+                  </button>
+                </div>
+
+                <p class="key-hints">
+                  <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or <kbd>WASD</kbd></span>
+                  <span><kbd>Space</kbd> Pause</span>
+                  <span><kbd>R</kbd> Restart</span>
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="dpad" aria-label="Directional touch controls">
+            <button type="button" class="dpad-btn dpad-up" data-dir="up" aria-label="Move up">
+              ▲
+            </button>
+            <button type="button" class="dpad-btn dpad-left" data-dir="left" aria-label="Move left">
+              ◀
+            </button>
+            <button type="button" class="dpad-btn dpad-down" data-dir="down" aria-label="Move down">
+              ▼
+            </button>
+            <button type="button" class="dpad-btn dpad-right" data-dir="right" aria-label="Move right">
+              ▶
+            </button>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <section class="glass-panel side-card" aria-label="Local leaderboard">
+            <div class="side-card-header">
+              <h2>Local Leaderboard</h2>
+              <button
+                type="button"
+                id="clear-leaderboard-btn"
+                class="text-btn"
+                title="Clear local leaderboard"
+              >
+                Clear
+              </button>
+            </div>
+            <ol id="leaderboard-list" class="leaderboard-list"></ol>
+          </section>
+
+          <section class="glass-panel side-card legend-card" aria-label="Item guide">
+            <h2>Field Guide</h2>
+            <ul class="legend-list">
+              <li>
+                <span class="legend-icon legend-orange" aria-hidden="true"></span>
+                <div>
+                  <strong>Orange</strong>
+                  <span>+1 point · Grow · Shift snake color</span>
+                </div>
+              </li>
+              <li>
+                <span class="legend-icon legend-chilli" aria-hidden="true"></span>
+                <div>
+                  <strong>Spicy Chilli</strong>
+                  <span>-1 point · Triggers fire breath</span>
+                </div>
+              </li>
+              <li>
+                <span class="legend-icon legend-wall" aria-hidden="true"></span>
+                <div>
+                  <strong>Classic Walls</strong>
+                  <span>Fatal edges (switchable to Wrap)</span>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </aside>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
