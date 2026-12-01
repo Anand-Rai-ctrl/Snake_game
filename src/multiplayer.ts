@@ -65,11 +65,31 @@ export interface MultiplayerState {
   readonly ticksElapsed: number;
 }
 
+export interface MultiplayerPlayerInput {
+  readonly name: string;
+  readonly design?: SnakeDesignId;
+}
+
 export interface MultiplayerOptions {
   readonly gridSize?: number;
   readonly wallMode?: WallMode;
   readonly difficulty?: Difficulty;
   readonly status?: MultiplayerStatus;
+}
+
+/**
+ * Pick `preferred` design if not already claimed by another player;
+ * otherwise return the first unclaimed design from `SNAKE_DESIGNS`.
+ */
+export function pickAvailableDesign(
+  takenDesigns: readonly SnakeDesignId[],
+  preferred?: SnakeDesignId,
+): SnakeDesignId {
+  const taken = new Set(takenDesigns);
+  if (preferred && !taken.has(preferred)) {
+    return preferred;
+  }
+  return SNAKE_DESIGNS.find((d) => !taken.has(d)) ?? SNAKE_DESIGNS[0]!;
 }
 
 function getCornerSpawn(
@@ -121,13 +141,14 @@ function createPlayerSlot(
   slotIndex: number,
   rawName: string,
   gridSize: number,
+  design: SnakeDesignId,
 ): MultiplayerPlayer {
   const spawn = getCornerSpawn(slotIndex, gridSize);
   const trimmed = rawName.trim().slice(0, 16);
   return {
     id: slotIndex + 1,
     name: trimmed.length > 0 ? trimmed : `Player ${slotIndex + 1}`,
-    design: SNAKE_DESIGNS[slotIndex % SNAKE_DESIGNS.length]!,
+    design,
     snake: spawn.snake,
     direction: spawn.direction,
     inputQueue: [],
@@ -161,12 +182,12 @@ function collectOccupiedCells(
  * and corner spawns.
  */
 export function createMultiplayerState(
-  playerNames: readonly string[],
+  playerInputs: readonly (string | MultiplayerPlayerInput)[],
   options: MultiplayerOptions = {},
   rng: () => number = Math.random,
 ): MultiplayerState {
-  if (playerNames.length < 1 || playerNames.length > MAX_PLAYERS) {
-    throw new RangeError(`playerNames must have between 1 and ${MAX_PLAYERS} entries`);
+  if (playerInputs.length < 1 || playerInputs.length > MAX_PLAYERS) {
+    throw new RangeError(`playerInputs must have between 1 and ${MAX_PLAYERS} entries`);
   }
 
   const gridSize = options.gridSize ?? MULTIPLAYER_GRID_SIZE;
@@ -174,9 +195,14 @@ export function createMultiplayerState(
     throw new RangeError('Multiplayer gridSize must be at least 12');
   }
 
-  const players = playerNames.map((name, idx) =>
-    createPlayerSlot(idx, name, gridSize),
-  );
+  const takenDesigns: SnakeDesignId[] = [];
+  const players = playerInputs.map((entry, idx) => {
+    const rawName = typeof entry === 'string' ? entry : entry.name;
+    const preferred = typeof entry === 'string' ? undefined : entry.design;
+    const design = pickAvailableDesign(takenDesigns, preferred);
+    takenDesigns.push(design);
+    return createPlayerSlot(idx, rawName, gridSize, design);
+  });
 
   const oranges: Point[] = [];
   for (let i = 0; i < MULTIPLAYER_ORANGE_COUNT; i += 1) {
@@ -211,18 +237,51 @@ export function createMultiplayerState(
 export function addMultiplayerPlayer(
   state: MultiplayerState,
   name: string,
+  preferredDesign?: SnakeDesignId,
 ): MultiplayerState | null {
   if (state.status !== 'lobby' || state.players.length >= MAX_PLAYERS) {
     return null;
   }
 
   const nextSlot = state.players.length;
-  const newPlayer = createPlayerSlot(nextSlot, name, state.gridSize);
+  const taken = state.players.map((p) => p.design);
+  const design = pickAvailableDesign(taken, preferredDesign);
+  const newPlayer = createPlayerSlot(nextSlot, name, state.gridSize, design);
 
   return {
     ...state,
     players: [...state.players, newPlayer],
   };
+}
+
+/**
+ * Change a player's snake design while in the lobby, rejecting designs
+ * already claimed by another player so every snake remains visually distinct.
+ */
+export function setPlayerDesign(
+  state: MultiplayerState,
+  playerId: number,
+  design: SnakeDesignId,
+): MultiplayerState {
+  if (state.status !== 'lobby') {
+    return state;
+  }
+
+  const targetIndex = state.players.findIndex((p) => p.id === playerId);
+  if (targetIndex === -1) {
+    return state;
+  }
+
+  const takenByOther = state.players.some(
+    (p) => p.id !== playerId && p.design === design,
+  );
+  if (takenByOther) {
+    return state;
+  }
+
+  const updated = [...state.players];
+  updated[targetIndex] = { ...updated[targetIndex]!, design };
+  return { ...state, players: updated };
 }
 
 /**

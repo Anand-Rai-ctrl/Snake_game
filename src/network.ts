@@ -5,13 +5,31 @@
 
 import Peer, { type DataConnection } from 'peerjs';
 import type { Direction } from './engine';
-import type { MultiplayerState } from './multiplayer';
+import {
+  SNAKE_DESIGNS,
+  type MultiplayerState,
+  type SnakeDesignId,
+} from './multiplayer';
 
 export const ROOM_PEER_PREFIX = 'serpent-aa-room-';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+const PEER_OPTIONS = {
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ],
+  },
+};
+
 export type NetworkMessage =
-  | { readonly type: 'join_request'; readonly name: string }
+  | {
+      readonly type: 'join_request';
+      readonly name: string;
+      readonly preferredDesign?: SnakeDesignId;
+    }
   | {
       readonly type: 'welcome';
       readonly playerId: number;
@@ -20,6 +38,11 @@ export type NetworkMessage =
     }
   | { readonly type: 'state_sync'; readonly state: MultiplayerState }
   | { readonly type: 'input'; readonly playerId: number; readonly direction: Direction }
+  | {
+      readonly type: 'select_design';
+      readonly playerId: number;
+      readonly design: SnakeDesignId;
+    }
   | { readonly type: 'room_full'; readonly message: string }
   | { readonly type: 'error'; readonly message: string };
 
@@ -47,6 +70,10 @@ export function roomCodeToPeerId(code: string): string {
   return `${ROOM_PEER_PREFIX}${normalized}`;
 }
 
+function isSnakeDesignId(value: unknown): value is SnakeDesignId {
+  return typeof value === 'string' && (SNAKE_DESIGNS as readonly string[]).includes(value);
+}
+
 /** Type guard validating incoming peer data payloads. */
 export function isValidNetworkMessage(candidate: unknown): candidate is NetworkMessage {
   if (typeof candidate !== 'object' || candidate === null) {
@@ -56,7 +83,10 @@ export function isValidNetworkMessage(candidate: unknown): candidate is NetworkM
   const msg = candidate as Record<string, unknown>;
   switch (msg.type) {
     case 'join_request':
-      return typeof msg.name === 'string';
+      return (
+        typeof msg.name === 'string' &&
+        (msg.preferredDesign === undefined || isSnakeDesignId(msg.preferredDesign))
+      );
     case 'welcome':
       return (
         typeof msg.playerId === 'number' &&
@@ -74,6 +104,8 @@ export function isValidNetworkMessage(candidate: unknown): candidate is NetworkM
           msg.direction === 'left' ||
           msg.direction === 'right')
       );
+    case 'select_design':
+      return typeof msg.playerId === 'number' && isSnakeDesignId(msg.design);
     case 'room_full':
     case 'error':
       return typeof msg.message === 'string';
@@ -92,10 +124,12 @@ export interface HostCallbacks {
   readonly onReady: (roomCode: string) => void;
   readonly onGuestJoin: (
     playerName: string,
+    preferredDesign: SnakeDesignId | undefined,
     accept: (assignedPlayerId: number, state: MultiplayerState) => void,
     rejectFull: () => void,
   ) => void;
   readonly onGuestInput: (playerId: number, direction: Direction) => void;
+  readonly onGuestSelectDesign: (playerId: number, design: SnakeDesignId) => void;
   readonly onError: (message: string) => void;
 }
 
@@ -104,52 +138,117 @@ export interface HostCallbacks {
  */
 export function createHostSession(callbacks: HostCallbacks): HostSession {
   const roomCode = generateRoomCode();
-  const peer = new Peer(roomCodeToPeerId(roomCode));
-  const guestConnections = new Map<string, { conn: DataConnection; playerId: number }>();
+  const peer = new Peer(roomCodeToPeerId(roomCode), PEER_OPTIONS);
+
+  interface PeerRecord {
+    readonly conn: DataConnection;
+    readonly pending: NetworkMessage[];
+    playerId: number | null;
+    joined: boolean;
+  }
+
+  const connections = new Map<string, PeerRecord>();
+
+  const sendSafe = (record: PeerRecord, payload: NetworkMessage): void => {
+    if (record.conn.open) {
+      record.conn.send(payload);
+    } else {
+      record.pending.push(payload);
+    }
+  };
+
+  const flushPending = (record: PeerRecord): void => {
+    if (!record.conn.open || record.pending.length === 0) {
+      return;
+    }
+    while (record.pending.length > 0 && record.conn.open) {
+      record.conn.send(record.pending.shift()!);
+    }
+  };
+
+  const handleJoin = (
+    record: PeerRecord,
+    name: string,
+    preferredDesign?: SnakeDesignId,
+  ): void => {
+    if (record.joined) {
+      return;
+    }
+    record.joined = true;
+
+    callbacks.onGuestJoin(
+      name,
+      preferredDesign,
+      (assignedPlayerId, state) => {
+        record.playerId = assignedPlayerId;
+        sendSafe(record, {
+          type: 'welcome',
+          playerId: assignedPlayerId,
+          roomCode,
+          state,
+        });
+      },
+      () => {
+        sendSafe(record, {
+          type: 'room_full',
+          message: 'Room is already full (max 4 players).',
+        });
+        window.setTimeout(() => record.conn.close(), 200);
+      },
+    );
+  };
 
   peer.on('open', () => {
     callbacks.onReady(roomCode);
   });
 
   peer.on('connection', (conn) => {
+    const record: PeerRecord = {
+      conn,
+      pending: [],
+      playerId: null,
+      joined: false,
+    };
+    connections.set(conn.peer, record);
+
+    conn.on('open', () => {
+      flushPending(record);
+      // Support metadata-carried join details immediately when the channel opens.
+      const meta = conn.metadata as { name?: unknown; preferredDesign?: unknown } | undefined;
+      if (meta && typeof meta.name === 'string' && !record.joined) {
+        const design = isSnakeDesignId(meta.preferredDesign)
+          ? meta.preferredDesign
+          : undefined;
+        handleJoin(record, meta.name, design);
+      }
+    });
+
     conn.on('data', (raw) => {
       if (!isValidNetworkMessage(raw)) {
         return;
       }
 
       if (raw.type === 'join_request') {
-        callbacks.onGuestJoin(
-          raw.name,
-          (assignedPlayerId, state) => {
-            guestConnections.set(conn.peer, { conn, playerId: assignedPlayerId });
-            conn.send({
-              type: 'welcome',
-              playerId: assignedPlayerId,
-              roomCode,
-              state,
-            } satisfies NetworkMessage);
-          },
-          () => {
-            conn.send({
-              type: 'room_full',
-              message: 'Room is already full (max 4 players).',
-            } satisfies NetworkMessage);
-            window.setTimeout(() => conn.close(), 150);
-          },
-        );
+        handleJoin(record, raw.name, raw.preferredDesign);
         return;
       }
 
-      if (raw.type === 'input') {
-        const mapped = guestConnections.get(conn.peer);
-        if (mapped && mapped.playerId === raw.playerId) {
-          callbacks.onGuestInput(raw.playerId, raw.direction);
-        }
+      if (raw.type === 'input' && record.playerId === raw.playerId) {
+        callbacks.onGuestInput(raw.playerId, raw.direction);
+        return;
+      }
+
+      if (raw.type === 'select_design' && record.playerId === raw.playerId) {
+        callbacks.onGuestSelectDesign(raw.playerId, raw.design);
       }
     });
 
     conn.on('close', () => {
-      guestConnections.delete(conn.peer);
+      connections.delete(conn.peer);
+    });
+
+    conn.on('error', (err) => {
+      callbacks.onError(err.message || 'Peer connection error.');
     });
   });
 
@@ -161,17 +260,17 @@ export function createHostSession(callbacks: HostCallbacks): HostSession {
     roomCode,
     broadcastState: (state) => {
       const payload: NetworkMessage = { type: 'state_sync', state };
-      for (const { conn } of guestConnections.values()) {
-        if (conn.open) {
-          conn.send(payload);
+      for (const record of connections.values()) {
+        if (record.playerId !== null) {
+          sendSafe(record, payload);
         }
       }
     },
     destroy: () => {
-      for (const { conn } of guestConnections.values()) {
-        conn.close();
+      for (const record of connections.values()) {
+        record.conn.close();
       }
-      guestConnections.clear();
+      connections.clear();
       peer.destroy();
     },
   };
@@ -179,6 +278,7 @@ export function createHostSession(callbacks: HostCallbacks): HostSession {
 
 export interface GuestSession {
   sendInput: (playerId: number, direction: Direction) => void;
+  sendSelectDesign: (playerId: number, design: SnakeDesignId) => void;
   destroy: () => void;
 }
 
@@ -194,17 +294,36 @@ export interface GuestCallbacks {
 export function createGuestSession(
   roomCode: string,
   playerName: string,
+  preferredDesign: SnakeDesignId | undefined,
   callbacks: GuestCallbacks,
 ): GuestSession {
-  const peer = new Peer();
+  const peer = new Peer(PEER_OPTIONS);
   let hostConn: DataConnection | null = null;
+  let welcomed = false;
+  let destroyed = false;
+
+  const connectTimeout = window.setTimeout(() => {
+    if (!welcomed && !destroyed) {
+      callbacks.onError(
+        `Could not complete WebRTC handshake with room ${normalizeRoomCode(roomCode)}. Verify the room is open or try Local 2–4P on one device.`,
+      );
+    }
+  }, 12000);
 
   peer.on('open', () => {
-    const conn = peer.connect(roomCodeToPeerId(roomCode), { reliable: true });
+    const conn = peer.connect(roomCodeToPeerId(roomCode), {
+      reliable: true,
+      serialization: 'json',
+      metadata: { name: playerName, preferredDesign },
+    });
     hostConn = conn;
 
     conn.on('open', () => {
-      conn.send({ type: 'join_request', name: playerName } satisfies NetworkMessage);
+      conn.send({
+        type: 'join_request',
+        name: playerName,
+        preferredDesign,
+      } satisfies NetworkMessage);
     });
 
     conn.on('data', (raw) => {
@@ -213,24 +332,32 @@ export function createGuestSession(
       }
 
       if (raw.type === 'welcome') {
+        welcomed = true;
+        window.clearTimeout(connectTimeout);
         callbacks.onWelcome(raw.playerId, raw.state);
       } else if (raw.type === 'state_sync') {
         callbacks.onStateSync(raw.state);
       } else if (raw.type === 'room_full' || raw.type === 'error') {
+        window.clearTimeout(connectTimeout);
         callbacks.onError(raw.message);
       }
     });
 
     conn.on('close', () => {
-      callbacks.onError('Disconnected from room host.');
+      window.clearTimeout(connectTimeout);
+      if (!destroyed) {
+        callbacks.onError('Disconnected from room host.');
+      }
     });
 
     conn.on('error', (err) => {
+      window.clearTimeout(connectTimeout);
       callbacks.onError(err.message || 'Connection to host failed.');
     });
   });
 
   peer.on('error', (err) => {
+    window.clearTimeout(connectTimeout);
     callbacks.onError(err.message || 'Could not reach room host.');
   });
 
@@ -240,7 +367,18 @@ export function createGuestSession(
         hostConn.send({ type: 'input', playerId, direction } satisfies NetworkMessage);
       }
     },
+    sendSelectDesign: (playerId, design) => {
+      if (hostConn && hostConn.open) {
+        hostConn.send({
+          type: 'select_design',
+          playerId,
+          design,
+        } satisfies NetworkMessage);
+      }
+    },
     destroy: () => {
+      destroyed = true;
+      window.clearTimeout(connectTimeout);
       hostConn?.close();
       peer.destroy();
     },

@@ -25,8 +25,11 @@ import {
   addMultiplayerPlayer,
   createMultiplayerState,
   queuePlayerDirection,
+  setPlayerDesign,
   stepMultiplayerGame,
+  type MultiplayerPlayerInput,
   type MultiplayerState,
+  type SnakeDesignId,
 } from './multiplayer';
 import {
   createGuestSession,
@@ -232,6 +235,7 @@ function initApp(): void {
   const roomCodeDisplayEl = requireElement<HTMLElement>('#room-code-display');
   const copyInviteBtn = requireElement<HTMLButtonElement>('#copy-invite-btn');
   const onlineRosterListEl = requireElement<HTMLUListElement>('#online-roster-list');
+  const snakePickerGridEl = requireElement<HTMLElement>('#snake-picker-grid');
   const onlineStatusTextEl = requireElement<HTMLElement>('#online-status-text');
   const overlayPrimaryBtn = requireElement<HTMLButtonElement>('#overlay-primary-btn');
   const overlaySecondaryBtn = requireElement<HTMLButtonElement>('#overlay-secondary-btn');
@@ -263,6 +267,8 @@ function initApp(): void {
 
   let playMode: PlayMode = 'solo';
   let localPlayerCount = 2;
+  let localSelectedDesigns: SnakeDesignId[] = [...SNAKE_DESIGNS];
+  let myPreferredDesign: SnakeDesignId = SNAKE_DESIGNS[0]!;
 
   let soloState: GameState = createInitialState({
     wallMode: prefs.wallMode,
@@ -380,10 +386,29 @@ function initApp(): void {
     });
   };
 
+  const cycleLocalDesign = (slotIndex: number): void => {
+    const current = localSelectedDesigns[slotIndex]!;
+    const nextIdx = (SNAKE_DESIGNS.indexOf(current) + 1) % SNAKE_DESIGNS.length;
+    const nextDesign = SNAKE_DESIGNS[nextIdx]!;
+    const existingHolder = localSelectedDesigns.indexOf(nextDesign);
+    if (existingHolder !== -1 && existingHolder !== slotIndex) {
+      localSelectedDesigns[existingHolder] = current;
+    }
+    localSelectedDesigns[slotIndex] = nextDesign;
+    mpState = createMultiplayerState(buildLocalInputs(), {
+      wallMode: mpState.wallMode,
+      difficulty: mpState.difficulty,
+      status: 'lobby',
+    });
+    syncHud();
+    syncOverlay();
+  };
+
   const renderLocalRosterPreview = (): void => {
     localRosterPreviewEl.innerHTML = '';
     for (let i = 0; i < localPlayerCount; i += 1) {
-      const spec = getSnakeDesignSpec(SNAKE_DESIGNS[i]!);
+      const designId = localSelectedDesigns[i] ?? SNAKE_DESIGNS[i]!;
+      const spec = getSnakeDesignSpec(designId);
       const ctrl = LOCAL_KEY_CONTROLS[i]!;
       const li = document.createElement('li');
       li.className = 'roster-chip';
@@ -391,26 +416,112 @@ function initApp(): void {
       const left = document.createElement('div');
       left.className = 'roster-left';
 
-      const dot = document.createElement('span');
-      dot.className = 'roster-dot';
-      dot.style.background = spec.palette.head;
-      dot.style.boxShadow = `0 0 8px ${spec.palette.head}`;
-
       const label = document.createElement('strong');
-      label.textContent = `${ctrl.label} · ${spec.label}`;
+      label.textContent = ctrl.label;
 
       const keys = document.createElement('span');
       keys.className = 'roster-keys';
       keys.textContent = ctrl.keysHint;
 
-      left.append(dot, label);
-      li.append(left, keys);
+      left.append(label, keys);
+
+      const pickerBtn = document.createElement('button');
+      pickerBtn.type = 'button';
+      pickerBtn.className = 'local-design-btn';
+      pickerBtn.title = 'Click to switch snake design';
+      pickerBtn.addEventListener('click', () => cycleLocalDesign(i));
+
+      const dot = document.createElement('span');
+      dot.className = 'roster-dot';
+      dot.style.background = spec.palette.head;
+      dot.style.boxShadow = `0 0 8px ${spec.palette.head}`;
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = `${spec.label} ▾`;
+
+      pickerBtn.append(dot, nameSpan);
+      li.append(left, pickerBtn);
       localRosterPreviewEl.appendChild(li);
+    }
+  };
+
+  const handleSelectOnlineSnake = (design: SnakeDesignId): void => {
+    myPreferredDesign = design;
+
+    if (onlineRole === 'none') {
+      renderSnakePicker();
+      return;
+    }
+
+    if (onlineRole === 'host' && myOnlinePlayerId !== null) {
+      mpState = setPlayerDesign(mpState, myOnlinePlayerId, design);
+      hostSession?.broadcastState(mpState);
+      syncHud();
+      syncOverlay();
+      return;
+    }
+
+    if (onlineRole === 'guest' && myOnlinePlayerId !== null) {
+      guestSession?.sendSelectDesign(myOnlinePlayerId, design);
+    }
+  };
+
+  const renderSnakePicker = (): void => {
+    snakePickerGridEl.innerHTML = '';
+
+    for (const design of SNAKE_DESIGNS) {
+      const spec = getSnakeDesignSpec(design);
+      const owner =
+        onlineRole === 'none'
+          ? null
+          : mpState.players.find((p) => p.design === design) ?? null;
+
+      const isMine =
+        onlineRole === 'none'
+          ? myPreferredDesign === design
+          : owner !== null && owner.id === myOnlinePlayerId;
+      const isTakenByOther =
+        onlineRole !== 'none' && owner !== null && owner.id !== myOnlinePlayerId;
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `snake-card${isMine ? ' selected' : ''}${isTakenByOther ? ' taken' : ''}`;
+      card.disabled = isTakenByOther || (onlineRole === 'guest' && myOnlinePlayerId === null);
+      card.addEventListener('click', () => handleSelectOnlineSnake(design));
+
+      const top = document.createElement('div');
+      top.className = 'snake-card-top';
+
+      const dot = document.createElement('span');
+      dot.className = 'roster-dot';
+      dot.style.background = spec.palette.head;
+      dot.style.boxShadow = `0 0 8px ${spec.palette.head}`;
+
+      const title = document.createElement('span');
+      title.textContent = spec.label;
+
+      top.append(dot, title);
+
+      const tag = document.createElement('span');
+      tag.className = 'snake-card-tag';
+      if (isMine) {
+        tag.textContent = 'Selected (You)';
+      } else if (isTakenByOther && owner) {
+        tag.textContent = `Taken by ${owner.name}`;
+      } else {
+        tag.textContent = `${spec.shape} · ${spec.headFeature}`;
+      }
+
+      card.append(top, tag);
+      snakePickerGridEl.appendChild(card);
     }
   };
 
   const renderOnlineRoster = (): void => {
     onlineRosterListEl.innerHTML = '';
+    if (onlineRole === 'guest' && myOnlinePlayerId === null) {
+      return;
+    }
     for (const player of mpState.players) {
       const spec = getSnakeDesignSpec(player.design);
       const li = document.createElement('li');
@@ -714,6 +825,7 @@ function initApp(): void {
     onlineSetupPanel.classList.remove('hidden');
     onlineStatusTextEl.textContent = onlineStatusMsg;
     onlineStatusTextEl.classList.toggle('error', onlineStatusIsError);
+    renderSnakePicker();
 
     if (onlineRole === 'none') {
       onlineEntryControls.classList.remove('hidden');
@@ -721,7 +833,7 @@ function initApp(): void {
       overlayBadgeEl.textContent = 'ONLINE 2–4P';
       overlayTitleEl.textContent = 'Multiplayer Room';
       overlaySubtitleEl.textContent =
-        'Host a room to get a shareable invite link, or join a friend using their code.';
+        'Pick your snake below, then host a room or join with a code.';
       overlayPrimaryBtn.textContent = 'Create Room';
       overlayPrimaryBtn.disabled = false;
       return;
@@ -756,16 +868,30 @@ function initApp(): void {
       return;
     }
 
+    if (onlineRole === 'guest' && myOnlinePlayerId === null) {
+      overlayBadgeEl.textContent = 'CONNECTING';
+      overlayTitleEl.textContent = 'Joining Room...';
+      overlaySubtitleEl.textContent =
+        'Completing peer-to-peer connection with the host.';
+      overlayPrimaryBtn.textContent = 'Connecting...';
+      overlayPrimaryBtn.disabled = true;
+      overlaySecondaryBtn.textContent = 'Cancel';
+      overlaySecondaryBtn.classList.remove('hidden');
+      return;
+    }
+
     overlayBadgeEl.textContent = `LOBBY (${mpState.players.length}/${MAX_PLAYERS})`;
     overlayTitleEl.textContent =
       onlineRole === 'host' ? 'Share Room Invite' : 'Connected to Lobby';
     overlaySubtitleEl.textContent =
       onlineRole === 'host'
-        ? 'Up to 4 players can join with your unique snake designs.'
-        : 'Waiting for the room host to launch the match...';
+        ? 'Players can choose their own snake before you launch the match.'
+        : 'Pick an unclaimed snake above while waiting for the host...';
     overlayPrimaryBtn.textContent =
-      onlineRole === 'host' ? 'Start Match' : 'Waiting for Host...';
-    overlayPrimaryBtn.disabled = onlineRole !== 'host' || mpState.players.length < 2;
+      onlineRole === 'host'
+        ? `Start Match (${mpState.players.length}/${MAX_PLAYERS})`
+        : 'Waiting for Host...';
+    overlayPrimaryBtn.disabled = onlineRole !== 'host';
     overlaySecondaryBtn.textContent = 'Leave Room';
     overlaySecondaryBtn.classList.remove('hidden');
   };
@@ -822,19 +948,24 @@ function initApp(): void {
     syncOverlay();
   };
 
-  const buildLocalNames = (): string[] => {
+  const buildLocalInputs = (): MultiplayerPlayerInput[] => {
     const p1 = playerNameInput.value.trim() || 'Player 1';
-    const names = [p1];
+    const inputs: MultiplayerPlayerInput[] = [
+      { name: p1, design: localSelectedDesigns[0] },
+    ];
     for (let i = 2; i <= localPlayerCount; i += 1) {
-      names.push(`Player ${i}`);
+      inputs.push({
+        name: `Player ${i}`,
+        design: localSelectedDesigns[i - 1],
+      });
     }
-    return names;
+    return inputs;
   };
 
   const startLocalMatch = (): void => {
     accumulatorMs = 0;
     resetEffects();
-    mpState = createMultiplayerState(buildLocalNames(), {
+    mpState = createMultiplayerState(buildLocalInputs(), {
       wallMode: mpState.wallMode,
       difficulty: mpState.difficulty,
       status: 'playing',
@@ -849,8 +980,11 @@ function initApp(): void {
     }
     accumulatorMs = 0;
     resetEffects();
-    const names = mpState.players.map((p) => p.name);
-    mpState = createMultiplayerState(names, {
+    const playerInputs: MultiplayerPlayerInput[] = mpState.players.map((p) => ({
+      name: p.name,
+      design: p.design,
+    }));
+    mpState = createMultiplayerState(playerInputs, {
       wallMode: mpState.wallMode,
       difficulty: mpState.difficulty,
       status: 'playing',
@@ -865,11 +999,14 @@ function initApp(): void {
     onlineRole = 'host';
     myOnlinePlayerId = 1;
     const hostName = playerNameInput.value.trim() || 'Host';
-    mpState = createMultiplayerState([hostName], {
-      wallMode: mpState.wallMode,
-      difficulty: mpState.difficulty,
-      status: 'lobby',
-    });
+    mpState = createMultiplayerState(
+      [{ name: hostName, design: myPreferredDesign }],
+      {
+        wallMode: mpState.wallMode,
+        difficulty: mpState.difficulty,
+        status: 'lobby',
+      },
+    );
     roomCodeDisplayEl.textContent = '......';
     setOnlineStatus('Opening room on signaling network...');
     syncHud();
@@ -881,8 +1018,8 @@ function initApp(): void {
         setOnlineStatus(`Room ${code} ready. Share link for up to 4 players.`);
         syncOverlay();
       },
-      onGuestJoin: (guestName, accept, rejectFull) => {
-        const nextState = addMultiplayerPlayer(mpState, guestName);
+      onGuestJoin: (guestName, preferredDesign, accept, rejectFull) => {
+        const nextState = addMultiplayerPlayer(mpState, guestName, preferredDesign);
         if (!nextState) {
           rejectFull();
           return;
@@ -891,12 +1028,20 @@ function initApp(): void {
         const assigned = mpState.players[mpState.players.length - 1]!;
         accept(assigned.id, mpState);
         hostSession?.broadcastState(mpState);
-        setOnlineStatus(`${assigned.name} joined (${mpState.players.length}/4).`);
+        setOnlineStatus(
+          `${assigned.name} joined as ${getSnakeDesignSpec(assigned.design).label} (${mpState.players.length}/4).`,
+        );
         syncHud();
         syncOverlay();
       },
       onGuestInput: (playerId, direction) => {
         mpState = queuePlayerDirection(mpState, playerId, direction);
+      },
+      onGuestSelectDesign: (playerId, design) => {
+        mpState = setPlayerDesign(mpState, playerId, design);
+        hostSession?.broadcastState(mpState);
+        syncHud();
+        syncOverlay();
       },
       onError: (msg) => {
         setOnlineStatus(msg, true);
@@ -913,16 +1058,19 @@ function initApp(): void {
 
     destroyNetwork();
     onlineRole = 'guest';
+    myOnlinePlayerId = null;
     const guestName = playerNameInput.value.trim() || 'Guest';
     roomCodeDisplayEl.textContent = code;
     setOnlineStatus(`Connecting to room ${code}...`);
     syncOverlay();
 
-    guestSession = createGuestSession(code, guestName, {
+    guestSession = createGuestSession(code, guestName, myPreferredDesign, {
       onWelcome: (assignedId, initialState) => {
         myOnlinePlayerId = assignedId;
         mpState = initialState;
-        setOnlineStatus(`Joined as P${assignedId} (${getSnakeDesignSpec(mpState.players[assignedId - 1]!.design).label}).`);
+        setOnlineStatus(
+          `Joined as P${assignedId} (${getSnakeDesignSpec(mpState.players[assignedId - 1]!.design).label}).`,
+        );
         syncHud();
         syncOverlay();
       },
@@ -962,14 +1110,14 @@ function initApp(): void {
     resetEffects();
 
     if (nextMode === 'local') {
-      mpState = createMultiplayerState(buildLocalNames(), {
+      mpState = createMultiplayerState(buildLocalInputs(), {
         wallMode: soloState.wallMode,
         difficulty: soloState.difficulty,
         status: 'lobby',
       });
     } else if (nextMode === 'online') {
       const name = playerNameInput.value.trim() || 'Player 1';
-      mpState = createMultiplayerState([name], {
+      mpState = createMultiplayerState([{ name, design: myPreferredDesign }], {
         wallMode: soloState.wallMode,
         difficulty: soloState.difficulty,
         status: 'lobby',
@@ -1087,7 +1235,7 @@ function initApp(): void {
       const count = Number(btn.dataset.playerCount);
       if (count >= 2 && count <= MAX_PLAYERS) {
         localPlayerCount = count;
-        mpState = createMultiplayerState(buildLocalNames(), {
+        mpState = createMultiplayerState(buildLocalInputs(), {
           wallMode: mpState.wallMode,
           difficulty: mpState.difficulty,
           status: 'lobby',

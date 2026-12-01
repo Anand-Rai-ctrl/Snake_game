@@ -1153,13 +1153,14 @@ function drawStyledMultiplayerSnake(
     !player.alive,
   );
 
-  // Subtle player badge above head (P1..P4)
+  // Subtle player badge above head showing player name
   if (player.alive) {
     const headCenter = cellCenter(player.snake[0]!, cellSize);
-    ctx.font = `700 ${Math.max(9, Math.round(cellSize * 0.42))}px "JetBrains Mono", monospace`;
+    const label = player.name.slice(0, 7);
+    ctx.font = `700 ${Math.max(9, Math.round(cellSize * 0.4))}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.fillStyle = spec.accent;
-    ctx.fillText(`P${player.id}`, headCenter.x, headCenter.y - cellSize * 0.58);
+    ctx.fillText(label, headCenter.x, headCenter.y - cellSize * 0.58);
   }
 
   ctx.restore();

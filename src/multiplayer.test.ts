@@ -5,7 +5,9 @@ import {
   SNAKE_DESIGNS,
   addMultiplayerPlayer,
   createMultiplayerState,
+  pickAvailableDesign,
   queuePlayerDirection,
+  setPlayerDesign,
   stepMultiplayerGame,
   type MultiplayerState,
 } from './multiplayer';
@@ -33,15 +35,45 @@ describe('createMultiplayerState', () => {
   });
 });
 
-describe('addMultiplayerPlayer', () => {
-  it('adds players up to 4 in lobby and returns null when full', () => {
-    let state = createMultiplayerState(['Host'], { status: 'lobby' }, () => 0);
-    state = addMultiplayerPlayer(state, 'Guest 2')!;
-    state = addMultiplayerPlayer(state, 'Guest 3')!;
+describe('addMultiplayerPlayer & snake design selection', () => {
+  it('adds players up to 4 in lobby, respects preferred designs, and returns null when full', () => {
+    let state = createMultiplayerState(
+      [{ name: 'Host', design: 'frostbot' }],
+      { status: 'lobby' },
+      () => 0,
+    );
+    expect(state.players[0]!.design).toBe('frostbot');
+
+    state = addMultiplayerPlayer(state, 'Guest 2', 'dragon')!;
+    expect(state.players[1]!.design).toBe('dragon');
+
+    // Duplicate preference falls back to an unclaimed design.
+    state = addMultiplayerPlayer(state, 'Guest 3', 'frostbot')!;
+    expect(state.players[2]!.design).toBe('viper');
+
     state = addMultiplayerPlayer(state, 'Guest 4')!;
+    expect(state.players[3]!.design).toBe('cobra');
 
     expect(state.players).toHaveLength(MAX_PLAYERS);
     expect(addMultiplayerPlayer(state, 'Fifth')).toBeNull();
+  });
+
+  it('allows switching to an unclaimed design in lobby and blocks taken designs', () => {
+    const state = createMultiplayerState(
+      [
+        { name: 'P1', design: 'viper' },
+        { name: 'P2', design: 'dragon' },
+      ],
+      { status: 'lobby' },
+      () => 0,
+    );
+
+    const switched = setPlayerDesign(state, 1, 'cobra');
+    expect(switched.players[0]!.design).toBe('cobra');
+
+    const blocked = setPlayerDesign(switched, 1, 'dragon');
+    expect(blocked.players[0]!.design).toBe('cobra');
+    expect(pickAvailableDesign(['viper', 'dragon'], 'viper')).toBe('cobra');
   });
 });
 
