@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Serpent AA — TypeScript Snake</title>
+    <title>Serpent AA — TypeScript Multiplayer Snake</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -24,7 +24,7 @@
           <div class="brand-mark" aria-hidden="true"></div>
           <div>
             <h1>Serpent <span class="accent">AA</span></h1>
-            <p class="subtitle">TypeScript Canvas Arcade</p>
+            <p class="subtitle">TypeScript Multiplayer Arcade</p>
           </div>
         </div>
 
@@ -48,7 +48,7 @@
           </div>
 
           <div class="stat-pill palette-pill" title="Current snake color theme">
-            <span class="stat-label">Color</span>
+            <span class="stat-label">Snake</span>
             <div class="palette-chip">
               <span id="palette-dot" class="palette-dot"></span>
               <span id="palette-name" class="palette-name">Emerald</span>
@@ -58,6 +58,36 @@
       </header>
 
       <section class="controls-bar glass-panel" aria-label="Game settings">
+        <div class="control-group">
+          <span class="control-label">Mode</span>
+          <div class="segmented" role="group" aria-label="Play mode">
+            <button
+              type="button"
+              class="seg-btn active"
+              data-play-mode="solo"
+              aria-pressed="true"
+            >
+              Solo
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-play-mode="local"
+              aria-pressed="false"
+            >
+              Local 2–4P
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-play-mode="online"
+              aria-pressed="false"
+            >
+              Online 2–4P
+            </button>
+          </div>
+        </div>
+
         <div class="control-group">
           <span class="control-label">Walls</span>
           <div class="segmented" role="group" aria-label="Wall behavior">
@@ -152,22 +182,77 @@
 
                 <div id="overlay-score-summary" class="overlay-summary hidden">
                   <div class="summary-chip">
-                    <span>Final Score</span>
+                    <span id="overlay-summary-label">Final Score</span>
                     <strong id="overlay-final-score">0</strong>
                   </div>
                   <div id="new-best-badge" class="new-best hidden">New High Score!</div>
                 </div>
 
                 <label class="player-field" for="player-name-input">
-                  <span>Player Name</span>
+                  <span>Your Name</span>
                   <input
                     id="player-name-input"
                     type="text"
-                    maxlength="18"
+                    maxlength="16"
                     placeholder="Player"
                     autocomplete="nickname"
                   />
                 </label>
+
+                <!-- Local 2–4P Setup Panel -->
+                <div id="local-setup-panel" class="mode-panel hidden">
+                  <div class="panel-row">
+                    <span class="control-label">Players</span>
+                    <div class="segmented" role="group" aria-label="Local player count">
+                      <button type="button" class="seg-btn active" data-player-count="2">
+                        2P
+                      </button>
+                      <button type="button" class="seg-btn" data-player-count="3">
+                        3P
+                      </button>
+                      <button type="button" class="seg-btn" data-player-count="4">
+                        4P
+                      </button>
+                    </div>
+                  </div>
+                  <ul id="local-roster-preview" class="roster-preview"></ul>
+                </div>
+
+                <!-- Online Room 2–4P Setup Panel -->
+                <div id="online-setup-panel" class="mode-panel hidden">
+                  <div id="online-entry-controls" class="online-entry">
+                    <button type="button" id="host-room-btn" class="secondary-btn full-btn">
+                      Create Room (Up to 4P)
+                    </button>
+                    <div class="join-row">
+                      <input
+                        id="room-code-input"
+                        type="text"
+                        maxlength="8"
+                        placeholder="ROOM CODE"
+                        aria-label="Room code"
+                      />
+                      <button type="button" id="join-room-btn" class="secondary-btn">
+                        Join
+                      </button>
+                    </div>
+                  </div>
+
+                  <div id="online-lobby-box" class="online-lobby hidden">
+                    <div class="room-banner">
+                      <div>
+                        <span class="stat-label">Room Code</span>
+                        <strong id="room-code-display" class="room-code">------</strong>
+                      </div>
+                      <button type="button" id="copy-invite-btn" class="icon-btn">
+                        Copy Link
+                      </button>
+                    </div>
+                    <ul id="online-roster-list" class="roster-preview"></ul>
+                  </div>
+
+                  <p id="online-status-text" class="online-status"></p>
+                </div>
 
                 <div class="overlay-buttons">
                   <button type="button" id="overlay-primary-btn" class="primary-btn">
@@ -178,11 +263,11 @@
                     id="overlay-secondary-btn"
                     class="secondary-btn hidden"
                   >
-                    Restart
+                    Leave / Reset
                   </button>
                 </div>
 
-                <p class="key-hints">
+                <p id="key-hints-text" class="key-hints">
                   <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or <kbd>WASD</kbd></span>
                   <span><kbd>Space</kbd> Pause</span>
                   <span><kbd>R</kbd> Restart</span>
@@ -208,6 +293,18 @@
         </div>
 
         <aside class="side-panel">
+          <section
+            id="multiplayer-standings-card"
+            class="glass-panel side-card hidden"
+            aria-label="Live multiplayer standings"
+          >
+            <div class="side-card-header">
+              <h2>Arena Standings</h2>
+              <span id="alive-count-badge" class="alive-badge">0/0 Alive</span>
+            </div>
+            <ul id="standings-list" class="leaderboard-list"></ul>
+          </section>
+
           <section class="glass-panel side-card" aria-label="Local leaderboard">
             <div class="side-card-header">
               <h2>Local Leaderboard</h2>
@@ -243,8 +340,8 @@
               <li>
                 <span class="legend-icon legend-wall" aria-hidden="true"></span>
                 <div>
-                  <strong>Classic Walls</strong>
-                  <span>Fatal edges (switchable to Wrap)</span>
+                  <strong>4 Unique Snakes</strong>
+                  <span>Viper, Dragon, Cobra &amp; Frost Bot</span>
                 </div>
               </li>
             </ul>

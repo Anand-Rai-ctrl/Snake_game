@@ -10,6 +10,11 @@ import {
   type GameState,
   type Point,
 } from './engine';
+import type {
+  MultiplayerPlayer,
+  MultiplayerState,
+  SnakeDesignId,
+} from './multiplayer';
 
 export interface CanvasMetrics {
   readonly logicalSize: number;
@@ -352,6 +357,121 @@ export function createVisualEffects(): VisualEffects {
   };
 }
 
+export interface SnakeDesignSpec {
+  readonly id: SnakeDesignId;
+  readonly label: string;
+  readonly palette: SnakePalette;
+  readonly accent: string;
+  readonly shape: 'capsule' | 'diamond' | 'beaded' | 'chamfer';
+  readonly headFeature: 'horns' | 'crest' | 'hood' | 'visor';
+}
+
+export const SNAKE_DESIGN_SPECS: Record<SnakeDesignId, SnakeDesignSpec> = {
+  viper: {
+    id: 'viper',
+    label: 'Cyber Viper',
+    palette: SNAKE_PALETTES[0]!,
+    accent: '#a7f3d0',
+    shape: 'capsule',
+    headFeature: 'horns',
+  },
+  dragon: {
+    id: 'dragon',
+    label: 'Solar Dragon',
+    palette: {
+      name: 'Solar Dragon',
+      head: '#fbbf24',
+      mid: '#f97316',
+      tail: '#b91c1c',
+      glow: 'rgba(251, 191, 36, 0.5)',
+      eye: '#fef3c7',
+      pupil: '#450a0a',
+    },
+    accent: '#fde68a',
+    shape: 'diamond',
+    headFeature: 'crest',
+  },
+  cobra: {
+    id: 'cobra',
+    label: 'Plasma Cobra',
+    palette: {
+      name: 'Plasma Cobra',
+      head: '#e879f9',
+      mid: '#a855f7',
+      tail: '#5b21b6',
+      glow: 'rgba(232, 121, 249, 0.5)',
+      eye: '#fdf4ff',
+      pupil: '#3b0764',
+    },
+    accent: '#f5d0fe',
+    shape: 'beaded',
+    headFeature: 'hood',
+  },
+  frostbot: {
+    id: 'frostbot',
+    label: 'Frost Bot',
+    palette: {
+      name: 'Frost Bot',
+      head: '#7dd3fc',
+      mid: '#0ea5e9',
+      tail: '#1e40af',
+      glow: 'rgba(125, 211, 252, 0.5)',
+      eye: '#e0f2fe',
+      pupil: '#0c4a6e',
+    },
+    accent: '#e0f2fe',
+    shape: 'chamfer',
+    headFeature: 'visor',
+  },
+};
+
+/** Return the distinct visual design spec for a multiplayer snake slot. */
+export function getSnakeDesignSpec(design: SnakeDesignId): SnakeDesignSpec {
+  return SNAKE_DESIGN_SPECS[design];
+}
+
+function triggerSingleVisual(
+  effects: VisualEffects,
+  event: 'eat_orange' | 'eat_chilli' | 'crash',
+  eventCell: Point,
+  head: Point,
+  direction: Direction,
+  accentColor: string,
+  cellSize: number,
+  rng: () => number,
+): void {
+  const center = cellCenter(eventCell, cellSize);
+
+  if (event === 'eat_orange') {
+    effects.particles.push(...createEatParticles(eventCell, cellSize, accentColor, rng));
+    effects.shockwaveCenter = center;
+    effects.shockwaveRadius = cellSize * 0.35;
+    effects.shockwaveMaxRadius = cellSize * 2.2;
+    effects.shockwaveAlpha = 0.75;
+    effects.shockwaveColor = accentColor;
+    effects.eatPulse = 1;
+    return;
+  }
+
+  if (event === 'eat_chilli') {
+    effects.particles.push(...createFireParticles(head, direction, cellSize, rng));
+    effects.shakeIntensity = Math.max(effects.shakeIntensity, cellSize * 0.16);
+    effects.flashAlpha = 0.22;
+    effects.flashColor = '#f97316';
+    return;
+  }
+
+  effects.particles.push(...createCrashParticles(eventCell, cellSize, rng));
+  effects.shakeIntensity = cellSize * 0.42;
+  effects.shockwaveCenter = center;
+  effects.shockwaveRadius = cellSize * 0.3;
+  effects.shockwaveMaxRadius = cellSize * 3.8;
+  effects.shockwaveAlpha = 0.9;
+  effects.shockwaveColor = '#ef4444';
+  effects.flashAlpha = 0.35;
+  effects.flashColor = '#ef4444';
+}
+
 /**
  * Trigger particles, shockwaves, and screen-shake in response to the latest
  * discrete `GameState.lastEvent`.
@@ -363,43 +483,48 @@ export function triggerVisualEvent(
   rng: () => number = Math.random,
 ): void {
   const eventCell = state.lastEventPosition ?? state.snake[0];
-  if (!eventCell || state.lastEvent === 'none') {
+  if (!eventCell || state.lastEvent === 'none' || state.lastEvent === 'win') {
     return;
   }
 
-  const center = cellCenter(eventCell, cellSize);
+  const palette = getSnakePalette(state.colorIndex);
+  triggerSingleVisual(
+    effects,
+    state.lastEvent,
+    eventCell,
+    state.snake[0] ?? eventCell,
+    state.direction,
+    palette.head,
+    cellSize,
+    rng,
+  );
+}
 
-  if (state.lastEvent === 'eat_orange') {
-    const palette = getSnakePalette(state.colorIndex);
-    effects.particles.push(...createEatParticles(eventCell, cellSize, palette.head, rng));
-    effects.shockwaveCenter = center;
-    effects.shockwaveRadius = cellSize * 0.35;
-    effects.shockwaveMaxRadius = cellSize * 2.2;
-    effects.shockwaveAlpha = 0.75;
-    effects.shockwaveColor = palette.head;
-    effects.eatPulse = 1;
-    return;
-  }
-
-  if (state.lastEvent === 'eat_chilli') {
-    const head = state.snake[0] ?? eventCell;
-    effects.particles.push(...createFireParticles(head, state.direction, cellSize, rng));
-    effects.shakeIntensity = Math.max(effects.shakeIntensity, cellSize * 0.16);
-    effects.flashAlpha = 0.22;
-    effects.flashColor = '#f97316';
-    return;
-  }
-
-  if (state.lastEvent === 'crash') {
-    effects.particles.push(...createCrashParticles(eventCell, cellSize, rng));
-    effects.shakeIntensity = cellSize * 0.42;
-    effects.shockwaveCenter = center;
-    effects.shockwaveRadius = cellSize * 0.3;
-    effects.shockwaveMaxRadius = cellSize * 3.8;
-    effects.shockwaveAlpha = 0.9;
-    effects.shockwaveColor = '#ef4444';
-    effects.flashAlpha = 0.35;
-    effects.flashColor = '#ef4444';
+/**
+ * Trigger visual effects for every multiplayer event produced on the latest tick.
+ */
+export function triggerMultiplayerEvents(
+  effects: VisualEffects,
+  state: MultiplayerState,
+  cellSize: number,
+  rng: () => number = Math.random,
+): void {
+  for (const ev of state.events) {
+    const player = state.players.find((p) => p.id === ev.playerId);
+    if (!player) {
+      continue;
+    }
+    const spec = getSnakeDesignSpec(player.design);
+    triggerSingleVisual(
+      effects,
+      ev.event,
+      ev.position,
+      player.snake[0] ?? ev.position,
+      player.direction,
+      spec.palette.head,
+      cellSize,
+      rng,
+    );
   }
 }
 
@@ -793,22 +918,267 @@ function drawEffectsOverlay(
 }
 
 /**
- * Render the complete Snake frame onto a HiDPI `<canvas>`.
+ * Advance ongoing visual effects for multiplayer snakes (including active fire breath).
  */
-export function renderGame(
+export function stepMultiplayerVisualEffects(
+  effects: VisualEffects,
+  state: MultiplayerState,
+  cellSize: number,
+  dtSeconds: number,
+  rng: () => number = Math.random,
+): void {
+  if (dtSeconds <= 0) {
+    return;
+  }
+
+  if (state.status === 'playing' && rng() < Math.min(1, dtSeconds * 24)) {
+    for (const player of state.players) {
+      if (player.alive && player.fireTicksRemaining > 0 && player.snake.length > 0) {
+        effects.particles.push(
+          ...createFireParticles(player.snake[0]!, player.direction, cellSize, rng).slice(0, 3),
+        );
+      }
+    }
+  }
+
+  effects.particles = stepParticles(effects.particles, dtSeconds);
+  effects.shakeIntensity = Math.max(0, effects.shakeIntensity - cellSize * 1.4 * dtSeconds);
+  effects.flashAlpha = Math.max(0, effects.flashAlpha - 0.9 * dtSeconds);
+  effects.eatPulse = Math.max(0, effects.eatPulse - 3.6 * dtSeconds);
+
+  if (effects.shockwaveAlpha > 0) {
+    effects.shockwaveRadius += cellSize * 8.5 * dtSeconds;
+    effects.shockwaveAlpha = Math.max(0, effects.shockwaveAlpha - 1.9 * dtSeconds);
+  }
+}
+
+function drawDiamondSegment(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  halfSize: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - halfSize);
+  ctx.lineTo(cx + halfSize, cy);
+  ctx.lineTo(cx, cy + halfSize);
+  ctx.lineTo(cx - halfSize, cy);
+  ctx.closePath();
+}
+
+function drawChamferSegment(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  cut: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + cut, y);
+  ctx.lineTo(x + size - cut, y);
+  ctx.lineTo(x + size, y + cut);
+  ctx.lineTo(x + size, y + size - cut);
+  ctx.lineTo(x + size - cut, y + size);
+  ctx.lineTo(x + cut, y + size);
+  ctx.lineTo(x, y + size - cut);
+  ctx.lineTo(x, y + cut);
+  ctx.closePath();
+}
+
+function drawHeadFeature(
+  ctx: CanvasRenderingContext2D,
+  head: Point,
+  direction: Direction,
+  spec: SnakeDesignSpec,
+  cellSize: number,
+  crashed: boolean,
+): void {
+  const center = cellCenter(head, cellSize);
+  const delta = DIRECTION_DELTAS[direction];
+  const angle = Math.atan2(delta.y, delta.x);
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  ctx.rotate(angle);
+
+  if (spec.headFeature === 'crest') {
+    // Golden dragon horns sweeping backward
+    ctx.fillStyle = spec.accent;
+    ctx.beginPath();
+    ctx.moveTo(-cellSize * 0.1, -cellSize * 0.28);
+    ctx.lineTo(-cellSize * 0.56, -cellSize * 0.44);
+    ctx.lineTo(-cellSize * 0.28, -cellSize * 0.12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(-cellSize * 0.1, cellSize * 0.28);
+    ctx.lineTo(-cellSize * 0.56, cellSize * 0.44);
+    ctx.lineTo(-cellSize * 0.28, cellSize * 0.12);
+    ctx.closePath();
+    ctx.fill();
+  } else if (spec.headFeature === 'hood') {
+    // Flared plasma cobra hood behind the head
+    ctx.fillStyle = 'rgba(232, 121, 249, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(-cellSize * 0.12, 0, cellSize * 0.26, cellSize * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (spec.headFeature === 'horns') {
+    // Sleek cyber viper whiskers/fins
+    ctx.strokeStyle = spec.accent;
+    ctx.lineWidth = Math.max(1.5, cellSize * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(cellSize * 0.05, -cellSize * 0.34);
+    ctx.lineTo(-cellSize * 0.35, -cellSize * 0.42);
+    ctx.moveTo(cellSize * 0.05, cellSize * 0.34);
+    ctx.lineTo(-cellSize * 0.35, cellSize * 0.42);
+    ctx.stroke();
+  } else if (spec.headFeature === 'visor' && !crashed) {
+    // FrostBot glowing visor bar + dual antennae
+    ctx.strokeStyle = spec.accent;
+    ctx.lineWidth = Math.max(1.5, cellSize * 0.07);
+    ctx.beginPath();
+    ctx.moveTo(-cellSize * 0.22, -cellSize * 0.25);
+    ctx.lineTo(-cellSize * 0.48, -cellSize * 0.36);
+    ctx.moveTo(-cellSize * 0.22, cellSize * 0.25);
+    ctx.lineTo(-cellSize * 0.48, cellSize * 0.36);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef08a';
+    drawRoundedRect(ctx, cellSize * 0.08, -cellSize * 0.26, cellSize * 0.14, cellSize * 0.52, 3);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  ctx.restore();
+  drawSnakeEyes(ctx, head, direction, spec.palette, cellSize, crashed);
+}
+
+function drawStyledMultiplayerSnake(
+  ctx: CanvasRenderingContext2D,
+  player: MultiplayerPlayer,
+  cellSize: number,
+  timeMs: number,
+): void {
+  const total = player.snake.length;
+  if (total === 0) {
+    return;
+  }
+
+  const spec = getSnakeDesignSpec(player.design);
+
+  ctx.save();
+  if (!player.alive) {
+    ctx.globalAlpha = 0.28;
+  }
+
+  if (player.alive && player.fireTicksRemaining > 0) {
+    drawFireCone(
+      ctx,
+      player.snake[0]!,
+      player.direction,
+      cellSize,
+      player.fireTicksRemaining,
+      timeMs,
+    );
+  }
+
+  for (let i = total - 1; i >= 0; i -= 1) {
+    const seg = player.snake[i]!;
+    const isHead = i === 0;
+    const progress = total > 1 ? i / (total - 1) : 0;
+    const inset = cellSize * (0.06 + progress * 0.12);
+    const size = Math.max(4, cellSize - inset * 2);
+    const x = seg.x * cellSize + inset;
+    const y = seg.y * cellSize + inset;
+    const center = cellCenter(seg, cellSize);
+    const fill = getSegmentColor(spec.palette, i, total);
+
+    ctx.save();
+    if (isHead && player.alive) {
+      ctx.shadowColor = spec.palette.glow;
+      ctx.shadowBlur = cellSize * 0.55;
+    }
+
+    ctx.fillStyle = fill;
+
+    if (spec.shape === 'diamond') {
+      drawDiamondSegment(ctx, center.x, center.y, size * 0.58);
+      ctx.fill();
+      if (i > 0 && i % 2 === 0) {
+        ctx.fillStyle = spec.accent;
+        drawDiamondSegment(ctx, center.x, center.y, size * 0.22);
+        ctx.fill();
+      }
+    } else if (spec.shape === 'beaded') {
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, size * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = spec.accent;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, size * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spec.shape === 'chamfer') {
+      drawChamferSegment(ctx, x, y, size, size * 0.26);
+      ctx.fill();
+      ctx.strokeStyle = spec.accent;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else {
+      drawRoundedRect(ctx, x, y, size, size, size * (isHead ? 0.4 : 0.34));
+      ctx.fill();
+      if (i > 0) {
+        ctx.fillStyle = spec.accent;
+        drawRoundedRect(
+          ctx,
+          center.x - size * 0.14,
+          center.y - size * 0.14,
+          size * 0.28,
+          size * 0.28,
+          3,
+        );
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  drawHeadFeature(
+    ctx,
+    player.snake[0]!,
+    player.direction,
+    spec,
+    cellSize,
+    !player.alive,
+  );
+
+  // Subtle player badge above head (P1..P4)
+  if (player.alive) {
+    const headCenter = cellCenter(player.snake[0]!, cellSize);
+    ctx.font = `700 ${Math.max(9, Math.round(cellSize * 0.42))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = spec.accent;
+    ctx.fillText(`P${player.id}`, headCenter.x, headCenter.y - cellSize * 0.58);
+  }
+
+  ctx.restore();
+}
+
+function prepareFrame(
   canvas: HTMLCanvasElement,
-  state: GameState,
+  gridSize: number,
   effects: VisualEffects,
   displaySize: number,
   dpr: number,
   timeMs: number,
-): void {
+): { ctx: CanvasRenderingContext2D; metrics: CanvasMetrics } | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return;
+    return null;
   }
 
-  const metrics = computeCellMetrics(displaySize, state.gridSize, dpr);
+  const metrics = computeCellMetrics(displaySize, gridSize, dpr);
   if (canvas.width !== metrics.pixelSize || canvas.height !== metrics.pixelSize) {
     canvas.width = metrics.pixelSize;
     canvas.height = metrics.pixelSize;
@@ -823,12 +1193,30 @@ export function renderGame(
     ctx.translate(shakeX, shakeY);
   }
 
-  drawBoard(ctx, metrics.logicalSize, state.gridSize, metrics.cellSize);
+  drawBoard(ctx, metrics.logicalSize, gridSize, metrics.cellSize);
+  return { ctx, metrics };
+}
+
+/**
+ * Render the complete Solo Snake frame onto a HiDPI `<canvas>`.
+ */
+export function renderGame(
+  canvas: HTMLCanvasElement,
+  state: GameState,
+  effects: VisualEffects,
+  displaySize: number,
+  dpr: number,
+  timeMs: number,
+): void {
+  const frame = prepareFrame(canvas, state.gridSize, effects, displaySize, dpr, timeMs);
+  if (!frame) {
+    return;
+  }
+  const { ctx, metrics } = frame;
 
   if (state.orange) {
     drawOrange(ctx, state.orange, metrics.cellSize, timeMs);
   }
-
   if (state.chilli) {
     drawChilli(ctx, state.chilli, metrics.cellSize, timeMs);
   }
@@ -837,5 +1225,45 @@ export function renderGame(
   drawSnake(ctx, state, palette, metrics.cellSize, effects.eatPulse, timeMs);
   drawEffectsOverlay(ctx, effects, metrics.logicalSize);
 
+  ctx.restore();
+}
+
+/**
+ * Render the 2–4 player arena frame with each player's distinct snake design.
+ */
+export function renderMultiplayerGame(
+  canvas: HTMLCanvasElement,
+  state: MultiplayerState,
+  effects: VisualEffects,
+  displaySize: number,
+  dpr: number,
+  timeMs: number,
+): void {
+  const frame = prepareFrame(canvas, state.gridSize, effects, displaySize, dpr, timeMs);
+  if (!frame) {
+    return;
+  }
+  const { ctx, metrics } = frame;
+
+  for (const orange of state.oranges) {
+    drawOrange(ctx, orange, metrics.cellSize, timeMs);
+  }
+  if (state.chilli) {
+    drawChilli(ctx, state.chilli, metrics.cellSize, timeMs);
+  }
+
+  // Draw eliminated snakes underneath active snakes.
+  for (const player of state.players) {
+    if (!player.alive) {
+      drawStyledMultiplayerSnake(ctx, player, metrics.cellSize, timeMs);
+    }
+  }
+  for (const player of state.players) {
+    if (player.alive) {
+      drawStyledMultiplayerSnake(ctx, player, metrics.cellSize, timeMs);
+    }
+  }
+
+  drawEffectsOverlay(ctx, effects, metrics.logicalSize);
   ctx.restore();
 }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState, stepGame, type GameState } from './engine';
 import {
+  SNAKE_DESIGNS,
+  createMultiplayerState,
+  stepMultiplayerGame,
+  type MultiplayerState,
+} from './multiplayer';
+import {
   SNAKE_PALETTES,
   computeCellMetrics,
   createCrashParticles,
@@ -8,9 +14,11 @@ import {
   createFireParticles,
   createVisualEffects,
   getSegmentColor,
+  getSnakeDesignSpec,
   getSnakePalette,
   stepParticles,
   stepVisualEffects,
+  triggerMultiplayerEvents,
   triggerVisualEvent,
 } from './renderer';
 
@@ -139,5 +147,35 @@ describe('visual effects lifecycle', () => {
     stepVisualEffects(effects, crashed, 24, 1.0, () => 0.5);
     expect(effects.shakeIntensity).toBe(0);
     expect(effects.flashAlpha).toBe(0);
+  });
+
+  it('provides four visually distinct snake designs and triggers multiplayer effects', () => {
+    const specs = SNAKE_DESIGNS.map((id) => getSnakeDesignSpec(id));
+    expect(new Set(specs.map((s) => s.shape)).size).toBe(4);
+    expect(new Set(specs.map((s) => s.headFeature)).size).toBe(4);
+    expect(new Set(specs.map((s) => s.palette.head)).size).toBe(4);
+
+    const base = createMultiplayerState(['P1', 'P2'], { gridSize: 12, status: 'playing' }, () => 0.99);
+    const custom: MultiplayerState = {
+      ...base,
+      players: [
+        {
+          ...base.players[0]!,
+          snake: [
+            { x: 4, y: 5 },
+            { x: 3, y: 5 },
+            { x: 2, y: 5 },
+          ],
+          direction: 'right',
+        },
+        base.players[1]!,
+      ],
+      oranges: [{ x: 5, y: 5 }],
+    };
+
+    const next = stepMultiplayerGame(custom, () => 0.99);
+    const effects = createVisualEffects();
+    triggerMultiplayerEvents(effects, next, 24, () => 0.5);
+    expect(effects.particles.some((p) => p.kind === 'eat')).toBe(true);
   });
 });

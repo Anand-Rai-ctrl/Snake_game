@@ -20,13 +20,35 @@ import {
   type LeaderboardEntry,
 } from './leaderboard';
 import {
+  MAX_PLAYERS,
+  SNAKE_DESIGNS,
+  addMultiplayerPlayer,
+  createMultiplayerState,
+  queuePlayerDirection,
+  stepMultiplayerGame,
+  type MultiplayerState,
+} from './multiplayer';
+import {
+  createGuestSession,
+  createHostSession,
+  normalizeRoomCode,
+  type GuestSession,
+  type HostSession,
+} from './network';
+import {
   computeCellMetrics,
   createVisualEffects,
+  getSnakeDesignSpec,
   getSnakePalette,
   renderGame,
+  renderMultiplayerGame,
+  stepMultiplayerVisualEffects,
   stepVisualEffects,
+  triggerMultiplayerEvents,
   triggerVisualEvent,
 } from './renderer';
+
+type PlayMode = 'solo' | 'local' | 'online';
 
 interface SavedPreferences {
   readonly highScore: number;
@@ -37,6 +59,16 @@ interface SavedPreferences {
 }
 
 const PREFS_STORAGE_KEY = 'snake_aa_prefs_v1';
+
+const LOCAL_KEY_CONTROLS: readonly {
+  readonly label: string;
+  readonly keysHint: string;
+}[] = [
+  { label: 'P1', keysHint: 'Arrows' },
+  { label: 'P2', keysHint: 'WASD' },
+  { label: 'P3', keysHint: 'IJKL' },
+  { label: 'P4', keysHint: 'TFGH / Num' },
+];
 
 function loadPreferences(): SavedPreferences {
   const defaults: SavedPreferences = {
@@ -89,7 +121,7 @@ function requireElement<T extends HTMLElement>(selector: string): T {
   return el;
 }
 
-function mapKeyToDirection(key: string): Direction | null {
+function mapSoloKeyToDirection(key: string): Direction | null {
   switch (key) {
     case 'ArrowUp':
     case 'w':
@@ -112,6 +144,63 @@ function mapKeyToDirection(key: string): Direction | null {
   }
 }
 
+function mapLocalKeyToPlayerMove(
+  key: string,
+): { readonly playerId: number; readonly direction: Direction } | null {
+  switch (key) {
+    case 'ArrowUp':
+      return { playerId: 1, direction: 'up' };
+    case 'ArrowDown':
+      return { playerId: 1, direction: 'down' };
+    case 'ArrowLeft':
+      return { playerId: 1, direction: 'left' };
+    case 'ArrowRight':
+      return { playerId: 1, direction: 'right' };
+    case 'w':
+    case 'W':
+      return { playerId: 2, direction: 'up' };
+    case 's':
+    case 'S':
+      return { playerId: 2, direction: 'down' };
+    case 'a':
+    case 'A':
+      return { playerId: 2, direction: 'left' };
+    case 'd':
+    case 'D':
+      return { playerId: 2, direction: 'right' };
+    case 'i':
+    case 'I':
+      return { playerId: 3, direction: 'up' };
+    case 'k':
+    case 'K':
+      return { playerId: 3, direction: 'down' };
+    case 'j':
+    case 'J':
+      return { playerId: 3, direction: 'left' };
+    case 'l':
+    case 'L':
+      return { playerId: 3, direction: 'right' };
+    case 't':
+    case 'T':
+    case '8':
+      return { playerId: 4, direction: 'up' };
+    case 'g':
+    case 'G':
+    case '5':
+      return { playerId: 4, direction: 'down' };
+    case 'f':
+    case 'F':
+    case '4':
+      return { playerId: 4, direction: 'left' };
+    case 'h':
+    case 'H':
+    case '6':
+      return { playerId: 4, direction: 'right' };
+    default:
+      return null;
+  }
+}
+
 function initApp(): void {
   const canvas = requireElement<HTMLCanvasElement>('#game-canvas');
   const boardFrame = requireElement<HTMLElement>('#board-frame');
@@ -128,14 +217,37 @@ function initApp(): void {
   const overlayTitleEl = requireElement<HTMLElement>('#overlay-title');
   const overlaySubtitleEl = requireElement<HTMLElement>('#overlay-subtitle');
   const overlaySummaryEl = requireElement<HTMLElement>('#overlay-score-summary');
+  const overlaySummaryLabelEl = requireElement<HTMLElement>('#overlay-summary-label');
   const overlayFinalScoreEl = requireElement<HTMLElement>('#overlay-final-score');
   const newBestBadgeEl = requireElement<HTMLElement>('#new-best-badge');
   const playerNameInput = requireElement<HTMLInputElement>('#player-name-input');
+  const localSetupPanel = requireElement<HTMLElement>('#local-setup-panel');
+  const localRosterPreviewEl = requireElement<HTMLUListElement>('#local-roster-preview');
+  const onlineSetupPanel = requireElement<HTMLElement>('#online-setup-panel');
+  const onlineEntryControls = requireElement<HTMLElement>('#online-entry-controls');
+  const onlineLobbyBox = requireElement<HTMLElement>('#online-lobby-box');
+  const hostRoomBtn = requireElement<HTMLButtonElement>('#host-room-btn');
+  const roomCodeInput = requireElement<HTMLInputElement>('#room-code-input');
+  const joinRoomBtn = requireElement<HTMLButtonElement>('#join-room-btn');
+  const roomCodeDisplayEl = requireElement<HTMLElement>('#room-code-display');
+  const copyInviteBtn = requireElement<HTMLButtonElement>('#copy-invite-btn');
+  const onlineRosterListEl = requireElement<HTMLUListElement>('#online-roster-list');
+  const onlineStatusTextEl = requireElement<HTMLElement>('#online-status-text');
   const overlayPrimaryBtn = requireElement<HTMLButtonElement>('#overlay-primary-btn');
   const overlaySecondaryBtn = requireElement<HTMLButtonElement>('#overlay-secondary-btn');
+  const keyHintsTextEl = requireElement<HTMLElement>('#key-hints-text');
+  const standingsCardEl = requireElement<HTMLElement>('#multiplayer-standings-card');
+  const aliveCountBadgeEl = requireElement<HTMLElement>('#alive-count-badge');
+  const standingsListEl = requireElement<HTMLUListElement>('#standings-list');
   const leaderboardListEl = requireElement<HTMLOListElement>('#leaderboard-list');
   const clearLeaderboardBtn = requireElement<HTMLButtonElement>('#clear-leaderboard-btn');
 
+  const playModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-play-mode]'),
+  );
+  const playerCountButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-player-count]'),
+  );
   const wallButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-wall-mode]'),
   );
@@ -148,26 +260,69 @@ function initApp(): void {
 
   let prefs = loadPreferences();
   let leaderboard: LeaderboardEntry[] = loadLeaderboard();
-  let state: GameState = createInitialState({
+
+  let playMode: PlayMode = 'solo';
+  let localPlayerCount = 2;
+
+  let soloState: GameState = createInitialState({
     wallMode: prefs.wallMode,
     difficulty: prefs.difficulty,
     highScore: prefs.highScore,
     status: 'idle',
   });
+
+  let mpState: MultiplayerState = createMultiplayerState(
+    [prefs.playerName || 'Player 1', 'Player 2'],
+    { wallMode: prefs.wallMode, difficulty: prefs.difficulty, status: 'lobby' },
+  );
+
+  let hostSession: HostSession | null = null;
+  let guestSession: GuestSession | null = null;
+  let onlineRole: 'none' | 'host' | 'guest' = 'none';
+  let myOnlinePlayerId: number | null = null;
+  let onlineStatusMsg = '';
+  let onlineStatusIsError = false;
+
   let runStartHighScore = prefs.highScore;
   let scoreDeltaTimer: number | null = null;
   let boardDisplaySize = 520;
+  let accumulatorMs = 0;
 
   const effects = createVisualEffects();
   const sound = createSoundController(prefs.muted);
 
   playerNameInput.value = prefs.playerName;
 
+  const setOnlineStatus = (message: string, isError = false): void => {
+    onlineStatusMsg = message;
+    onlineStatusIsError = isError;
+    onlineStatusTextEl.textContent = message;
+    onlineStatusTextEl.classList.toggle('error', isError);
+  };
+
+  const resetEffects = (): void => {
+    effects.particles = [];
+    effects.shakeIntensity = 0;
+    effects.flashAlpha = 0;
+    effects.shockwaveAlpha = 0;
+    effects.eatPulse = 0;
+  };
+
+  const destroyNetwork = (): void => {
+    hostSession?.destroy();
+    guestSession?.destroy();
+    hostSession = null;
+    guestSession = null;
+    onlineRole = 'none';
+    myOnlinePlayerId = null;
+    setOnlineStatus('', false);
+  };
+
   const persistPrefs = (): void => {
     prefs = {
-      highScore: state.highScore,
-      wallMode: state.wallMode,
-      difficulty: state.difficulty,
+      highScore: soloState.highScore,
+      wallMode: soloState.wallMode,
+      difficulty: soloState.difficulty,
       muted: sound.isMuted(),
       playerName: playerNameInput.value.trim(),
     };
@@ -225,14 +380,138 @@ function initApp(): void {
     });
   };
 
+  const renderLocalRosterPreview = (): void => {
+    localRosterPreviewEl.innerHTML = '';
+    for (let i = 0; i < localPlayerCount; i += 1) {
+      const spec = getSnakeDesignSpec(SNAKE_DESIGNS[i]!);
+      const ctrl = LOCAL_KEY_CONTROLS[i]!;
+      const li = document.createElement('li');
+      li.className = 'roster-chip';
+
+      const left = document.createElement('div');
+      left.className = 'roster-left';
+
+      const dot = document.createElement('span');
+      dot.className = 'roster-dot';
+      dot.style.background = spec.palette.head;
+      dot.style.boxShadow = `0 0 8px ${spec.palette.head}`;
+
+      const label = document.createElement('strong');
+      label.textContent = `${ctrl.label} · ${spec.label}`;
+
+      const keys = document.createElement('span');
+      keys.className = 'roster-keys';
+      keys.textContent = ctrl.keysHint;
+
+      left.append(dot, label);
+      li.append(left, keys);
+      localRosterPreviewEl.appendChild(li);
+    }
+  };
+
+  const renderOnlineRoster = (): void => {
+    onlineRosterListEl.innerHTML = '';
+    for (const player of mpState.players) {
+      const spec = getSnakeDesignSpec(player.design);
+      const li = document.createElement('li');
+      li.className = 'roster-chip';
+
+      const left = document.createElement('div');
+      left.className = 'roster-left';
+
+      const dot = document.createElement('span');
+      dot.className = 'roster-dot';
+      dot.style.background = spec.palette.head;
+      dot.style.boxShadow = `0 0 8px ${spec.palette.head}`;
+
+      const label = document.createElement('strong');
+      const isMe = player.id === myOnlinePlayerId ? ' (You)' : '';
+      label.textContent = `${player.name}${isMe}`;
+
+      const designTag = document.createElement('span');
+      designTag.className = 'roster-keys';
+      designTag.textContent = spec.label;
+
+      left.append(dot, label);
+      li.append(left, designTag);
+      onlineRosterListEl.appendChild(li);
+    }
+  };
+
+  const renderMultiplayerStandings = (): void => {
+    if (playMode === 'solo') {
+      standingsCardEl.classList.add('hidden');
+      return;
+    }
+
+    standingsCardEl.classList.remove('hidden');
+    const aliveCount = mpState.players.filter((p) => p.alive).length;
+    aliveCountBadgeEl.textContent = `${aliveCount}/${mpState.players.length} Alive`;
+
+    standingsListEl.innerHTML = '';
+    const ordered = [...mpState.players].sort((a, b) => {
+      if (a.alive !== b.alive) {
+        return a.alive ? -1 : 1;
+      }
+      return b.score - a.score;
+    });
+
+    for (const player of ordered) {
+      const spec = getSnakeDesignSpec(player.design);
+      const li = document.createElement('li');
+      li.className = `leaderboard-item${player.alive ? '' : ' eliminated'}`;
+
+      const badge = document.createElement('span');
+      badge.className = 'rank-badge';
+      badge.style.background = `${spec.palette.head}28`;
+      badge.style.color = spec.palette.head;
+      badge.textContent = `P${player.id}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'entry-meta';
+
+      const name = document.createElement('span');
+      name.className = 'entry-player';
+      name.textContent = player.name;
+
+      const tags = document.createElement('span');
+      tags.className = 'entry-tags';
+      tags.textContent = `${spec.label} · ${player.alive ? 'Active' : 'Out'}`;
+
+      const score = document.createElement('strong');
+      score.className = 'entry-score';
+      score.textContent = `${player.score}`;
+
+      meta.append(name, tags);
+      li.append(badge, meta, score);
+      standingsListEl.appendChild(li);
+    }
+  };
+
   const syncControlButtons = (): void => {
+    for (const btn of playModeButtons) {
+      const active = btn.dataset.playMode === playMode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+
+    for (const btn of playerCountButtons) {
+      const count = Number(btn.dataset.playerCount);
+      const active = count === localPlayerCount;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+
+    const activeWall = playMode === 'solo' ? soloState.wallMode : mpState.wallMode;
+    const activeDiff = playMode === 'solo' ? soloState.difficulty : mpState.difficulty;
+
     for (const btn of wallButtons) {
-      const active = btn.dataset.wallMode === state.wallMode;
+      const active = btn.dataset.wallMode === activeWall;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
     for (const btn of difficultyButtons) {
-      const active = btn.dataset.difficulty === state.difficulty;
+      const active = btn.dataset.difficulty === activeDiff;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
@@ -241,133 +520,545 @@ function initApp(): void {
     muteBtn.textContent = muted ? 'Sound: Off' : 'Sound: On';
     muteBtn.setAttribute('aria-pressed', String(muted));
 
-    pauseBtn.disabled = state.status !== 'playing' && state.status !== 'paused';
-    pauseBtn.textContent = state.status === 'paused' ? 'Resume' : 'Pause';
+    const canPause =
+      playMode === 'solo'
+        ? soloState.status === 'playing' || soloState.status === 'paused'
+        : playMode === 'local'
+          ? mpState.status === 'playing' || mpState.status === 'paused'
+          : false;
+    pauseBtn.disabled = !canPause;
+    const isPaused =
+      playMode === 'solo'
+        ? soloState.status === 'paused'
+        : mpState.status === 'paused';
+    pauseBtn.textContent = isPaused ? 'Resume' : 'Pause';
   };
 
   const syncHud = (): void => {
-    scoreValueEl.textContent = String(state.score);
-    bestValueEl.textContent = String(state.highScore);
+    if (playMode === 'solo') {
+      scoreValueEl.textContent = String(soloState.score);
+      bestValueEl.textContent = String(soloState.highScore);
 
-    const baseMs = DIFFICULTY_SPEEDS[state.difficulty].baseMs;
-    const currentMs = getTickIntervalMs(state.difficulty, state.score);
-    const speedRatio = (baseMs / currentMs).toFixed(1);
-    speedValueEl.textContent = `${speedRatio}×`;
+      const baseMs = DIFFICULTY_SPEEDS[soloState.difficulty].baseMs;
+      const currentMs = getTickIntervalMs(soloState.difficulty, soloState.score);
+      speedValueEl.textContent = `${(baseMs / currentMs).toFixed(1)}×`;
 
-    const palette = getSnakePalette(state.colorIndex);
-    paletteDotEl.style.background = palette.head;
-    paletteDotEl.style.color = palette.head;
-    paletteNameEl.textContent = palette.name.split(' ')[0]!;
+      const palette = getSnakePalette(soloState.colorIndex);
+      paletteDotEl.style.background = palette.head;
+      paletteDotEl.style.color = palette.head;
+      paletteNameEl.textContent = palette.name.split(' ')[0]!;
 
-    boardFrame.classList.toggle(
-      'fire-active',
-      state.status === 'playing' && state.fireTicksRemaining > 0,
-    );
+      boardFrame.classList.toggle(
+        'fire-active',
+        soloState.status === 'playing' && soloState.fireTicksRemaining > 0,
+      );
+    } else {
+      const focusPlayer =
+        mpState.players.find((p) => p.id === (myOnlinePlayerId ?? 1)) ?? mpState.players[0]!;
+      const topMpScore = Math.max(...mpState.players.map((p) => p.score));
+      scoreValueEl.textContent = String(focusPlayer.score);
+      bestValueEl.textContent = String(Math.max(soloState.highScore, topMpScore));
+
+      const baseMs = DIFFICULTY_SPEEDS[mpState.difficulty].baseMs;
+      const currentMs = getTickIntervalMs(mpState.difficulty, topMpScore);
+      speedValueEl.textContent = `${(baseMs / currentMs).toFixed(1)}×`;
+
+      const spec = getSnakeDesignSpec(focusPlayer.design);
+      paletteDotEl.style.background = spec.palette.head;
+      paletteDotEl.style.color = spec.palette.head;
+      paletteNameEl.textContent = spec.label;
+
+      const anyFire = mpState.players.some(
+        (p) => p.alive && p.fireTicksRemaining > 0,
+      );
+      boardFrame.classList.toggle(
+        'fire-active',
+        mpState.status === 'playing' && anyFire,
+      );
+      renderMultiplayerStandings();
+    }
 
     syncControlButtons();
   };
 
   const syncOverlay = (): void => {
-    if (state.status === 'playing') {
+    localSetupPanel.classList.add('hidden');
+    onlineSetupPanel.classList.add('hidden');
+    overlaySummaryEl.classList.add('hidden');
+    newBestBadgeEl.classList.add('hidden');
+    overlaySecondaryBtn.classList.add('hidden');
+    overlayBadgeEl.classList.remove('danger');
+
+    if (playMode === 'solo') {
+      keyHintsTextEl.innerHTML =
+        '<span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or <kbd>WASD</kbd></span><span><kbd>Space</kbd> Pause</span><span><kbd>R</kbd> Restart</span>';
+
+      if (soloState.status === 'playing') {
+        overlayEl.classList.add('hidden');
+        return;
+      }
+
+      overlayEl.classList.remove('hidden');
+
+      if (soloState.status === 'idle') {
+        overlayBadgeEl.textContent = 'READY';
+        overlayTitleEl.textContent = 'Ready to Slither';
+        overlaySubtitleEl.textContent =
+          'Eat oranges to grow & shift colors. Dodge spicy chillies or breathe fire!';
+        overlayPrimaryBtn.textContent = 'Start Game';
+        overlayPrimaryBtn.disabled = false;
+        return;
+      }
+
+      if (soloState.status === 'paused') {
+        overlayBadgeEl.textContent = 'PAUSED';
+        overlayTitleEl.textContent = 'Game Paused';
+        overlaySubtitleEl.textContent = 'Catch your breath, then jump back into the grid.';
+        overlayPrimaryBtn.textContent = 'Resume';
+        overlayPrimaryBtn.disabled = false;
+        overlaySecondaryBtn.textContent = 'Restart';
+        overlaySecondaryBtn.classList.remove('hidden');
+        return;
+      }
+
+      overlaySummaryEl.classList.remove('hidden');
+      overlaySummaryLabelEl.textContent = 'Final Score';
+      overlayFinalScoreEl.textContent = String(soloState.score);
+      if (soloState.score > runStartHighScore && soloState.score > 0) {
+        newBestBadgeEl.classList.remove('hidden');
+      }
+
+      if (soloState.status === 'won') {
+        overlayBadgeEl.textContent = 'VICTORY';
+        overlayTitleEl.textContent = 'Board Cleared!';
+        overlaySubtitleEl.textContent = 'Every single cell conquered.';
+        overlayPrimaryBtn.textContent = 'Play Again';
+        overlayPrimaryBtn.disabled = false;
+        return;
+      }
+
+      overlayBadgeEl.textContent = 'CRASHED';
+      overlayBadgeEl.classList.add('danger');
+      overlayTitleEl.textContent = 'Game Over';
+      overlaySubtitleEl.textContent =
+        soloState.wallMode === 'classic'
+          ? 'You hit a wall or your own tail.'
+          : 'You tangled into your own tail.';
+      overlayPrimaryBtn.textContent = 'Play Again';
+      overlayPrimaryBtn.disabled = false;
+      return;
+    }
+
+    if (playMode === 'local') {
+      keyHintsTextEl.innerHTML =
+        '<span>P1 <kbd>Arrows</kbd></span><span>P2 <kbd>WASD</kbd></span><span>P3 <kbd>IJKL</kbd></span><span>P4 <kbd>TFGH</kbd></span>';
+
+      if (mpState.status === 'playing') {
+        overlayEl.classList.add('hidden');
+        return;
+      }
+
+      overlayEl.classList.remove('hidden');
+      localSetupPanel.classList.remove('hidden');
+      renderLocalRosterPreview();
+
+      if (mpState.status === 'paused') {
+        overlayBadgeEl.textContent = 'PAUSED';
+        overlayTitleEl.textContent = 'Arena Paused';
+        overlaySubtitleEl.textContent = 'Up to 4 snakes ready to resume.';
+        overlayPrimaryBtn.textContent = 'Resume';
+        overlayPrimaryBtn.disabled = false;
+        overlaySecondaryBtn.textContent = 'Restart';
+        overlaySecondaryBtn.classList.remove('hidden');
+        return;
+      }
+
+      if (mpState.status === 'finished') {
+        const winners = mpState.players.filter((p) =>
+          mpState.winnerIds.includes(p.id),
+        );
+        const topScore = Math.max(...mpState.players.map((p) => p.score));
+        overlayBadgeEl.textContent = 'MATCH OVER';
+        overlayTitleEl.textContent =
+          winners.length === 1
+            ? `${winners[0]!.name} (${getSnakeDesignSpec(winners[0]!.design).label}) Wins!`
+            : 'Draw Match!';
+        overlaySubtitleEl.textContent = 'Choose 2–4 players and battle again.';
+        overlaySummaryEl.classList.remove('hidden');
+        overlaySummaryLabelEl.textContent = 'Top Score';
+        overlayFinalScoreEl.textContent = String(topScore);
+        overlayPrimaryBtn.textContent = 'Rematch';
+        overlayPrimaryBtn.disabled = false;
+        return;
+      }
+
+      overlayBadgeEl.textContent = 'LOCAL ARENA';
+      overlayTitleEl.textContent = `${localPlayerCount}-Player Battle`;
+      overlaySubtitleEl.textContent =
+        'Every player gets a unique snake design. Last snake standing wins!';
+      overlayPrimaryBtn.textContent = 'Start Match';
+      overlayPrimaryBtn.disabled = false;
+      return;
+    }
+
+    // Online 2-4P mode
+    keyHintsTextEl.innerHTML =
+      '<span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or <kbd>WASD</kbd> to steer your snake</span>';
+
+    if (mpState.status === 'playing') {
       overlayEl.classList.add('hidden');
       return;
     }
 
     overlayEl.classList.remove('hidden');
-    overlayBadgeEl.classList.remove('danger');
-    overlaySummaryEl.classList.add('hidden');
-    newBestBadgeEl.classList.add('hidden');
-    overlaySecondaryBtn.classList.add('hidden');
+    onlineSetupPanel.classList.remove('hidden');
+    onlineStatusTextEl.textContent = onlineStatusMsg;
+    onlineStatusTextEl.classList.toggle('error', onlineStatusIsError);
 
-    if (state.status === 'idle') {
-      overlayBadgeEl.textContent = 'READY';
-      overlayTitleEl.textContent = 'Ready to Slither';
+    if (onlineRole === 'none') {
+      onlineEntryControls.classList.remove('hidden');
+      onlineLobbyBox.classList.add('hidden');
+      overlayBadgeEl.textContent = 'ONLINE 2–4P';
+      overlayTitleEl.textContent = 'Multiplayer Room';
       overlaySubtitleEl.textContent =
-        'Eat oranges to grow & shift colors. Dodge chillies or breathe fire!';
-      overlayPrimaryBtn.textContent = 'Start Game';
+        'Host a room to get a shareable invite link, or join a friend using their code.';
+      overlayPrimaryBtn.textContent = 'Create Room';
+      overlayPrimaryBtn.disabled = false;
       return;
     }
 
-    if (state.status === 'paused') {
-      overlayBadgeEl.textContent = 'PAUSED';
-      overlayTitleEl.textContent = 'Game Paused';
-      overlaySubtitleEl.textContent = 'Catch your breath, then jump back into the grid.';
-      overlayPrimaryBtn.textContent = 'Resume';
+    onlineEntryControls.classList.add('hidden');
+    onlineLobbyBox.classList.remove('hidden');
+    renderOnlineRoster();
+
+    if (mpState.status === 'finished') {
+      const winners = mpState.players.filter((p) =>
+        mpState.winnerIds.includes(p.id),
+      );
+      const topScore = Math.max(...mpState.players.map((p) => p.score));
+      overlayBadgeEl.textContent = 'MATCH OVER';
+      overlayTitleEl.textContent =
+        winners.length === 1
+          ? `${winners[0]!.name} (${getSnakeDesignSpec(winners[0]!.design).label}) Wins!`
+          : 'Draw Match!';
+      overlaySubtitleEl.textContent =
+        onlineRole === 'host'
+          ? 'Start a rematch with the connected players.'
+          : 'Waiting for host to start a rematch...';
+      overlaySummaryEl.classList.remove('hidden');
+      overlaySummaryLabelEl.textContent = 'Top Score';
+      overlayFinalScoreEl.textContent = String(topScore);
+      overlayPrimaryBtn.textContent =
+        onlineRole === 'host' ? 'Rematch' : 'Waiting for Host...';
+      overlayPrimaryBtn.disabled = onlineRole !== 'host';
+      overlaySecondaryBtn.textContent = 'Leave Room';
       overlaySecondaryBtn.classList.remove('hidden');
       return;
     }
 
-    overlaySummaryEl.classList.remove('hidden');
-    overlayFinalScoreEl.textContent = String(state.score);
-    if (state.score > runStartHighScore && state.score > 0) {
-      newBestBadgeEl.classList.remove('hidden');
-    }
-
-    if (state.status === 'won') {
-      overlayBadgeEl.textContent = 'VICTORY';
-      overlayTitleEl.textContent = 'Board Cleared!';
-      overlaySubtitleEl.textContent = 'Every single cell conquered.';
-      overlayPrimaryBtn.textContent = 'Play Again';
-      return;
-    }
-
-    overlayBadgeEl.textContent = 'CRASHED';
-    overlayBadgeEl.classList.add('danger');
-    overlayTitleEl.textContent = 'Game Over';
+    overlayBadgeEl.textContent = `LOBBY (${mpState.players.length}/${MAX_PLAYERS})`;
+    overlayTitleEl.textContent =
+      onlineRole === 'host' ? 'Share Room Invite' : 'Connected to Lobby';
     overlaySubtitleEl.textContent =
-      state.wallMode === 'classic'
-        ? 'You hit a wall or your own tail.'
-        : 'You tangled into your own tail.';
-    overlayPrimaryBtn.textContent = 'Play Again';
+      onlineRole === 'host'
+        ? 'Up to 4 players can join with your unique snake designs.'
+        : 'Waiting for the room host to launch the match...';
+    overlayPrimaryBtn.textContent =
+      onlineRole === 'host' ? 'Start Match' : 'Waiting for Host...';
+    overlayPrimaryBtn.disabled = onlineRole !== 'host' || mpState.players.length < 2;
+    overlaySecondaryBtn.textContent = 'Leave Room';
+    overlaySecondaryBtn.classList.remove('hidden');
   };
 
-  const finishRun = (): void => {
-    if (state.score > 0) {
-      leaderboard = recordLeaderboardScore(leaderboard, {
-        player: playerNameInput.value,
-        score: state.score,
-        wallMode: state.wallMode,
-        difficulty: state.difficulty,
-      });
-      saveLeaderboard(leaderboard);
-      renderLeaderboard();
+  const recordRunScore = (player: string, score: number, wallMode: WallMode, difficulty: Difficulty): void => {
+    if (score <= 0) {
+      return;
     }
+    leaderboard = recordLeaderboardScore(leaderboard, {
+      player,
+      score,
+      wallMode,
+      difficulty,
+    });
+    saveLeaderboard(leaderboard);
+    renderLeaderboard();
+  };
+
+  const finishSoloRun = (): void => {
+    recordRunScore(
+      playerNameInput.value,
+      soloState.score,
+      soloState.wallMode,
+      soloState.difficulty,
+    );
     persistPrefs();
     syncOverlay();
   };
 
-  const startFreshRun = (): void => {
-    runStartHighScore = state.highScore;
+  const finishMultiplayerRun = (): void => {
+    const topPlayer = [...mpState.players].sort((a, b) => b.score - a.score)[0];
+    if (topPlayer && topPlayer.score > 0) {
+      if (topPlayer.score > soloState.highScore) {
+        soloState = { ...soloState, highScore: topPlayer.score };
+      }
+      recordRunScore(
+        topPlayer.name,
+        topPlayer.score,
+        mpState.wallMode,
+        mpState.difficulty,
+      );
+      persistPrefs();
+    }
+    syncOverlay();
+  };
+
+  const startSoloRun = (): void => {
+    runStartHighScore = soloState.highScore;
     accumulatorMs = 0;
-    effects.particles = [];
-    effects.shakeIntensity = 0;
-    effects.flashAlpha = 0;
-    effects.shockwaveAlpha = 0;
-    effects.eatPulse = 0;
-    state = resetGame(state, { status: 'playing' });
+    resetEffects();
+    soloState = resetGame(soloState, { status: 'playing' });
     persistPrefs();
     syncHud();
     syncOverlay();
   };
 
-  const handlePrimaryOverlayAction = (): void => {
-    if (state.status === 'paused') {
-      state = togglePause(state);
-      syncHud();
-      syncOverlay();
+  const buildLocalNames = (): string[] => {
+    const p1 = playerNameInput.value.trim() || 'Player 1';
+    const names = [p1];
+    for (let i = 2; i <= localPlayerCount; i += 1) {
+      names.push(`Player ${i}`);
+    }
+    return names;
+  };
+
+  const startLocalMatch = (): void => {
+    accumulatorMs = 0;
+    resetEffects();
+    mpState = createMultiplayerState(buildLocalNames(), {
+      wallMode: mpState.wallMode,
+      difficulty: mpState.difficulty,
+      status: 'playing',
+    });
+    syncHud();
+    syncOverlay();
+  };
+
+  const startOnlineHostMatch = (): void => {
+    if (onlineRole !== 'host' || !hostSession) {
       return;
     }
-    startFreshRun();
+    accumulatorMs = 0;
+    resetEffects();
+    const names = mpState.players.map((p) => p.name);
+    mpState = createMultiplayerState(names, {
+      wallMode: mpState.wallMode,
+      difficulty: mpState.difficulty,
+      status: 'playing',
+    });
+    hostSession.broadcastState(mpState);
+    syncHud();
+    syncOverlay();
   };
 
-  const handleDirectionInput = (dir: Direction): void => {
-    if (state.status === 'idle') {
-      startFreshRun();
+  const beginHostOnlineRoom = (): void => {
+    destroyNetwork();
+    onlineRole = 'host';
+    myOnlinePlayerId = 1;
+    const hostName = playerNameInput.value.trim() || 'Host';
+    mpState = createMultiplayerState([hostName], {
+      wallMode: mpState.wallMode,
+      difficulty: mpState.difficulty,
+      status: 'lobby',
+    });
+    roomCodeDisplayEl.textContent = '......';
+    setOnlineStatus('Opening room on signaling network...');
+    syncHud();
+    syncOverlay();
+
+    hostSession = createHostSession({
+      onReady: (code) => {
+        roomCodeDisplayEl.textContent = code;
+        setOnlineStatus(`Room ${code} ready. Share link for up to 4 players.`);
+        syncOverlay();
+      },
+      onGuestJoin: (guestName, accept, rejectFull) => {
+        const nextState = addMultiplayerPlayer(mpState, guestName);
+        if (!nextState) {
+          rejectFull();
+          return;
+        }
+        mpState = nextState;
+        const assigned = mpState.players[mpState.players.length - 1]!;
+        accept(assigned.id, mpState);
+        hostSession?.broadcastState(mpState);
+        setOnlineStatus(`${assigned.name} joined (${mpState.players.length}/4).`);
+        syncHud();
+        syncOverlay();
+      },
+      onGuestInput: (playerId, direction) => {
+        mpState = queuePlayerDirection(mpState, playerId, direction);
+      },
+      onError: (msg) => {
+        setOnlineStatus(msg, true);
+      },
+    });
+  };
+
+  const beginJoinOnlineRoom = (rawCode: string): void => {
+    const code = normalizeRoomCode(rawCode);
+    if (code.length < 4) {
+      setOnlineStatus('Enter a valid room code first.', true);
+      return;
     }
-    state = queueDirection(state, dir);
+
+    destroyNetwork();
+    onlineRole = 'guest';
+    const guestName = playerNameInput.value.trim() || 'Guest';
+    roomCodeDisplayEl.textContent = code;
+    setOnlineStatus(`Connecting to room ${code}...`);
+    syncOverlay();
+
+    guestSession = createGuestSession(code, guestName, {
+      onWelcome: (assignedId, initialState) => {
+        myOnlinePlayerId = assignedId;
+        mpState = initialState;
+        setOnlineStatus(`Joined as P${assignedId} (${getSnakeDesignSpec(mpState.players[assignedId - 1]!.design).label}).`);
+        syncHud();
+        syncOverlay();
+      },
+      onStateSync: (synced) => {
+        const prevStatus = mpState.status;
+        mpState = synced;
+        const dpr = window.devicePixelRatio || 1;
+        const metrics = computeCellMetrics(boardDisplaySize, mpState.gridSize, dpr);
+
+        if (mpState.events.length > 0) {
+          triggerMultiplayerEvents(effects, mpState, metrics.cellSize);
+          for (const ev of mpState.events) {
+            sound.playEvent(ev.event);
+          }
+        }
+
+        if (prevStatus !== 'finished' && mpState.status === 'finished') {
+          finishMultiplayerRun();
+        } else {
+          syncHud();
+          syncOverlay();
+        }
+      },
+      onError: (msg) => {
+        setOnlineStatus(msg, true);
+      },
+    });
   };
 
-  // Measure board container responsively for crisp HiDPI rendering.
+  const switchPlayMode = (nextMode: PlayMode): void => {
+    if (nextMode === playMode) {
+      return;
+    }
+    destroyNetwork();
+    playMode = nextMode;
+    accumulatorMs = 0;
+    resetEffects();
+
+    if (nextMode === 'local') {
+      mpState = createMultiplayerState(buildLocalNames(), {
+        wallMode: soloState.wallMode,
+        difficulty: soloState.difficulty,
+        status: 'lobby',
+      });
+    } else if (nextMode === 'online') {
+      const name = playerNameInput.value.trim() || 'Player 1';
+      mpState = createMultiplayerState([name], {
+        wallMode: soloState.wallMode,
+        difficulty: soloState.difficulty,
+        status: 'lobby',
+      });
+    }
+
+    syncHud();
+    syncOverlay();
+  };
+
+  const handlePrimaryOverlayAction = (): void => {
+    if (playMode === 'solo') {
+      if (soloState.status === 'paused') {
+        soloState = togglePause(soloState);
+        syncHud();
+        syncOverlay();
+        return;
+      }
+      startSoloRun();
+      return;
+    }
+
+    if (playMode === 'local') {
+      if (mpState.status === 'paused') {
+        mpState = { ...mpState, status: 'playing' };
+        syncHud();
+        syncOverlay();
+        return;
+      }
+      startLocalMatch();
+      return;
+    }
+
+    // Online mode
+    if (onlineRole === 'none') {
+      beginHostOnlineRoom();
+    } else if (onlineRole === 'host') {
+      startOnlineHostMatch();
+    }
+  };
+
+  const handleSecondaryOverlayAction = (): void => {
+    if (playMode === 'solo') {
+      startSoloRun();
+      return;
+    }
+    if (playMode === 'local') {
+      startLocalMatch();
+      return;
+    }
+    destroyNetwork();
+    const name = playerNameInput.value.trim() || 'Player 1';
+    mpState = createMultiplayerState([name], {
+      wallMode: mpState.wallMode,
+      difficulty: mpState.difficulty,
+      status: 'lobby',
+    });
+    syncHud();
+    syncOverlay();
+  };
+
+  const handleDirectionalInput = (dir: Direction): void => {
+    if (playMode === 'solo') {
+      if (soloState.status === 'idle') {
+        startSoloRun();
+      }
+      soloState = queueDirection(soloState, dir);
+      return;
+    }
+
+    if (playMode === 'local') {
+      if (mpState.status === 'playing') {
+        mpState = queuePlayerDirection(mpState, 1, dir);
+      }
+      return;
+    }
+
+    if (mpState.status !== 'playing' || myOnlinePlayerId === null) {
+      return;
+    }
+
+    if (onlineRole === 'host') {
+      mpState = queuePlayerDirection(mpState, myOnlinePlayerId, dir);
+    } else if (onlineRole === 'guest') {
+      guestSession?.sendInput(myOnlinePlayerId, dir);
+    }
+  };
+
+  // Responsive HiDPI board measurement
   const updateBoardSize = (): void => {
     const innerWidth = Math.max(240, Math.floor(boardFrame.clientWidth - 20));
     boardDisplaySize = innerWidth;
@@ -381,14 +1072,40 @@ function initApp(): void {
     window.addEventListener('resize', updateBoardSize);
   }
 
-  // Controls event wiring
+  // Event listeners
+  for (const btn of playModeButtons) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.playMode as PlayMode | undefined;
+      if (mode) {
+        switchPlayMode(mode);
+      }
+    });
+  }
+
+  for (const btn of playerCountButtons) {
+    btn.addEventListener('click', () => {
+      const count = Number(btn.dataset.playerCount);
+      if (count >= 2 && count <= MAX_PLAYERS) {
+        localPlayerCount = count;
+        mpState = createMultiplayerState(buildLocalNames(), {
+          wallMode: mpState.wallMode,
+          difficulty: mpState.difficulty,
+          status: 'lobby',
+        });
+        syncHud();
+        syncOverlay();
+      }
+    });
+  }
+
   for (const btn of wallButtons) {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.wallMode as WallMode | undefined;
       if (!mode) {
         return;
       }
-      state = { ...state, wallMode: mode };
+      soloState = { ...soloState, wallMode: mode };
+      mpState = { ...mpState, wallMode: mode };
       persistPrefs();
       syncHud();
     });
@@ -400,14 +1117,23 @@ function initApp(): void {
       if (!diff) {
         return;
       }
-      state = { ...state, difficulty: diff };
+      soloState = { ...soloState, difficulty: diff };
+      mpState = { ...mpState, difficulty: diff };
       persistPrefs();
       syncHud();
     });
   }
 
   pauseBtn.addEventListener('click', () => {
-    state = togglePause(state);
+    if (playMode === 'solo') {
+      soloState = togglePause(soloState);
+    } else if (playMode === 'local') {
+      if (mpState.status === 'playing') {
+        mpState = { ...mpState, status: 'paused' };
+      } else if (mpState.status === 'paused') {
+        mpState = { ...mpState, status: 'playing' };
+      }
+    }
     syncHud();
     syncOverlay();
   });
@@ -419,8 +1145,26 @@ function initApp(): void {
   });
 
   playerNameInput.addEventListener('change', persistPrefs);
+  hostRoomBtn.addEventListener('click', beginHostOnlineRoom);
+  joinRoomBtn.addEventListener('click', () => beginJoinOnlineRoom(roomCodeInput.value));
+
+  copyInviteBtn.addEventListener('click', () => {
+    if (!hostSession) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', hostSession.roomCode);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url.toString()).then(() => {
+        setOnlineStatus(`Copied invite link for room ${hostSession?.roomCode ?? ''}!`);
+      });
+    } else {
+      setOnlineStatus(`Share room code: ${hostSession.roomCode}`);
+    }
+  });
+
   overlayPrimaryBtn.addEventListener('click', handlePrimaryOverlayAction);
-  overlaySecondaryBtn.addEventListener('click', startFreshRun);
+  overlaySecondaryBtn.addEventListener('click', handleSecondaryOverlayAction);
 
   clearLeaderboardBtn.addEventListener('click', () => {
     leaderboard = [];
@@ -432,12 +1176,12 @@ function initApp(): void {
     btn.addEventListener('click', () => {
       const dir = btn.dataset.dir as Direction | undefined;
       if (dir) {
-        handleDirectionInput(dir);
+        handleDirectionalInput(dir);
       }
     });
   }
 
-  // Touch swipe detection on canvas
+  // Touch swipe detection
   let touchStart: { x: number; y: number } | null = null;
   canvas.addEventListener(
     'touchstart',
@@ -473,36 +1217,63 @@ function initApp(): void {
           : dy > 0
             ? 'down'
             : 'up';
-      handleDirectionInput(dir);
+      handleDirectionalInput(dir);
     },
     { passive: true },
   );
 
   // Keyboard bindings
   window.addEventListener('keydown', (event) => {
-    const isTyping = document.activeElement === playerNameInput;
+    const activeEl = document.activeElement;
+    const isTyping = activeEl === playerNameInput || activeEl === roomCodeInput;
     if (isTyping) {
       if (event.key === 'Enter') {
         event.preventDefault();
-        playerNameInput.blur();
-        handlePrimaryOverlayAction();
+        if (activeEl === roomCodeInput) {
+          beginJoinOnlineRoom(roomCodeInput.value);
+        } else {
+          playerNameInput.blur();
+        }
       }
       return;
     }
 
-    const dir = mapKeyToDirection(event.key);
-    if (dir) {
-      event.preventDefault();
-      handleDirectionInput(dir);
-      return;
+    if (playMode === 'local') {
+      const move = mapLocalKeyToPlayerMove(event.key);
+      if (move) {
+        event.preventDefault();
+        if (mpState.status === 'playing') {
+          mpState = queuePlayerDirection(mpState, move.playerId, move.direction);
+        }
+        return;
+      }
+    } else {
+      const dir = mapSoloKeyToDirection(event.key);
+      if (dir) {
+        event.preventDefault();
+        handleDirectionalInput(dir);
+        return;
+      }
     }
 
     if (event.key === ' ' || event.key === 'p' || event.key === 'P') {
+      if (playMode === 'online') {
+        return;
+      }
       event.preventDefault();
-      if (state.status === 'idle') {
-        startFreshRun();
-      } else {
-        state = togglePause(state);
+      if (playMode === 'solo') {
+        if (soloState.status === 'idle') {
+          startSoloRun();
+        } else {
+          soloState = togglePause(soloState);
+          syncHud();
+          syncOverlay();
+        }
+      } else if (mpState.status === 'playing' || mpState.status === 'paused') {
+        mpState = {
+          ...mpState,
+          status: mpState.status === 'playing' ? 'paused' : 'playing',
+        };
         syncHud();
         syncOverlay();
       }
@@ -510,8 +1281,15 @@ function initApp(): void {
     }
 
     if (event.key === 'r' || event.key === 'R') {
+      if (playMode === 'online') {
+        return;
+      }
       event.preventDefault();
-      startFreshRun();
+      if (playMode === 'solo') {
+        startSoloRun();
+      } else {
+        startLocalMatch();
+      }
       return;
     }
 
@@ -523,55 +1301,108 @@ function initApp(): void {
       return;
     }
 
-    if (event.key === 'Enter' && state.status !== 'playing') {
-      event.preventDefault();
-      handlePrimaryOverlayAction();
+    if (event.key === 'Enter') {
+      const isIdleOrOver =
+        playMode === 'solo'
+          ? soloState.status !== 'playing'
+          : mpState.status !== 'playing';
+      if (isIdleOrOver) {
+        event.preventDefault();
+        handlePrimaryOverlayAction();
+      }
     }
   });
 
-  // Fixed-timestep simulation + smooth 60fps+ visual animation loop
-  let accumulatorMs = 0;
+  // Main animation & simulation loop
   let lastFrameMs = performance.now();
 
   const onFrame = (nowMs: number): void => {
     const dtMs = Math.min(250, Math.max(0, nowMs - lastFrameMs));
     lastFrameMs = nowMs;
     const dpr = window.devicePixelRatio || 1;
-    const metrics = computeCellMetrics(boardDisplaySize, state.gridSize, dpr);
 
-    if (state.status === 'playing') {
-      accumulatorMs += dtMs;
-      const tickMs = getTickIntervalMs(state.difficulty, state.score);
+    if (playMode === 'solo') {
+      const metrics = computeCellMetrics(boardDisplaySize, soloState.gridSize, dpr);
 
-      while (state.status === 'playing' && accumulatorMs >= tickMs) {
-        accumulatorMs -= tickMs;
-        const prevScore = state.score;
-        state = stepGame(state);
+      if (soloState.status === 'playing') {
+        accumulatorMs += dtMs;
+        const tickMs = getTickIntervalMs(soloState.difficulty, soloState.score);
 
-        if (state.lastEvent !== 'none') {
-          triggerVisualEvent(effects, state, metrics.cellSize);
-          sound.playEvent(state.lastEvent);
+        while (soloState.status === 'playing' && accumulatorMs >= tickMs) {
+          accumulatorMs -= tickMs;
+          const prevScore = soloState.score;
+          soloState = stepGame(soloState);
 
-          if (state.lastEvent === 'eat_orange') {
-            showScoreDelta('+1', 'positive');
-          } else if (state.lastEvent === 'eat_chilli') {
-            showScoreDelta(prevScore > 0 ? '-1 🔥' : '🔥', 'negative');
+          if (soloState.lastEvent !== 'none') {
+            triggerVisualEvent(effects, soloState, metrics.cellSize);
+            sound.playEvent(soloState.lastEvent);
+
+            if (soloState.lastEvent === 'eat_orange') {
+              showScoreDelta('+1', 'positive');
+            } else if (soloState.lastEvent === 'eat_chilli') {
+              showScoreDelta(prevScore > 0 ? '-1 🔥' : '🔥', 'negative');
+            }
+          }
+
+          if (soloState.status === 'gameover' || soloState.status === 'won') {
+            finishSoloRun();
+            break;
           }
         }
-
-        if (state.status === 'gameover' || state.status === 'won') {
-          finishRun();
-          break;
-        }
+        syncHud();
       }
-      syncHud();
-    }
 
-    stepVisualEffects(effects, state, metrics.cellSize, dtMs / 1000);
-    renderGame(canvas, state, effects, boardDisplaySize, dpr, nowMs);
+      stepVisualEffects(effects, soloState, metrics.cellSize, dtMs / 1000);
+      renderGame(canvas, soloState, effects, boardDisplaySize, dpr, nowMs);
+    } else {
+      const metrics = computeCellMetrics(boardDisplaySize, mpState.gridSize, dpr);
+      const isAuthoritative = playMode === 'local' || onlineRole === 'host';
+
+      if (isAuthoritative && mpState.status === 'playing') {
+        accumulatorMs += dtMs;
+        const topScore = Math.max(...mpState.players.map((p) => p.score));
+        const tickMs = getTickIntervalMs(mpState.difficulty, topScore);
+
+        while (mpState.status === 'playing' && accumulatorMs >= tickMs) {
+          accumulatorMs -= tickMs;
+          mpState = stepMultiplayerGame(mpState);
+
+          if (mpState.events.length > 0) {
+            triggerMultiplayerEvents(effects, mpState, metrics.cellSize);
+            for (const ev of mpState.events) {
+              sound.playEvent(ev.event);
+            }
+          }
+
+          if (onlineRole === 'host') {
+            hostSession?.broadcastState(mpState);
+          }
+
+          if (mpState.status === 'finished') {
+            finishMultiplayerRun();
+            break;
+          }
+        }
+        syncHud();
+      }
+
+      stepMultiplayerVisualEffects(effects, mpState, metrics.cellSize, dtMs / 1000);
+      renderMultiplayerGame(canvas, mpState, effects, boardDisplaySize, dpr, nowMs);
+    }
 
     window.requestAnimationFrame(onFrame);
   };
+
+  // Auto-select Online mode if URL includes ?room=CODE
+  const roomFromUrl = new URLSearchParams(window.location.search).get('room');
+  if (roomFromUrl) {
+    const clean = normalizeRoomCode(roomFromUrl);
+    if (clean.length >= 4) {
+      switchPlayMode('online');
+      roomCodeInput.value = clean;
+      setOnlineStatus(`Room ${clean} pre-filled from invite link. Click Join!`);
+    }
+  }
 
   renderLeaderboard();
   syncHud();
